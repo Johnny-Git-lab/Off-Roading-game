@@ -281,6 +281,13 @@ body.pad .ride-btn::after { content: " · X"; opacity: 0.6; }
 #turboBtn { bottom: calc(var(--edge) + 4px + env(safe-area-inset-bottom, 0px)); }
 #jumpBtn { bottom: calc(var(--edge) + 68px + env(safe-area-inset-bottom, 0px)); }
 .touch.has-turbo:not(.home) #turboBtn, .touch.has-jump:not(.home) #jumpBtn { display: block; }
+/* Flying: up and down buttons take the place of turbo and jump */
+#downBtn { bottom: calc(var(--edge) + 4px + env(safe-area-inset-bottom, 0px)); }
+#upBtn { bottom: calc(var(--edge) + 68px + env(safe-area-inset-bottom, 0px)); }
+.pw.alt { font-size: 22px; }
+.pw.alt.on { border-color: var(--accent); background: rgba(242, 163, 58, 0.35); }
+.touch.flying:not(.home) .pw.alt { display: block; }
+.touch.flying #turboBtn, .touch.flying #jumpBtn { display: none !important; }
 .quiz, .shop {
   position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(460px, calc(100% - 24px)); max-height: calc(100vh - 20px); max-height: calc(100dvh - 20px);
   overflow-y: auto; padding: 12px 14px 14px; display: grid; gap: 8px; z-index: 8; text-align: center; background: rgba(18, 24, 20, 0.94);
@@ -360,7 +367,7 @@ body.pad .ride-btn::after { content: " · X"; opacity: 0.6; }
   .q-pad.num { grid-template-columns: repeat(6, 1fr); }
   .q-pad button { min-height: 42px; font-size: 22px; }
   .pw { right: calc(var(--edge) + 72px + env(safe-area-inset-right, 0px)); width: 50px; height: 50px; }
-  #jumpBtn { bottom: calc(var(--edge) + 60px + env(safe-area-inset-bottom, 0px)); }
+  #jumpBtn, #upBtn { bottom: calc(var(--edge) + 60px + env(safe-area-inset-bottom, 0px)); }
 }
 /* While a dialog is open, hide the game controls behind it so nothing overlaps */
 .modal .gembar, .modal .pw, .modal .horn, .modal .slider, .modal .menu, .modal .cam-btn, .modal .ride-btn, .modal .walk-hint, .modal .home-ui { display: none !important; }
@@ -592,6 +599,8 @@ body.pad .ride-btn::after { content: " · X"; opacity: 0.6; }
 <button class="sound-toggle glass" id="soundBtn" aria-label="Sound on or off">🔊</button>
 <button class="yard-menu glass" id="yardMenu" aria-label="Settings">⚙️</button>
 <nav class="gembar" id="gemBar" aria-label="Points and gem houses"></nav>
+<button class="pw alt glass" id="upBtn" aria-label="Fly higher">▲</button>
+<button class="pw alt glass" id="downBtn" aria-label="Fly lower">▼</button>
 <button class="pw glass" id="turboBtn" aria-label="Turbo boost">TURBO</button>
 <button class="pw glass" id="jumpBtn" aria-label="Super jump">JUMP</button>
 
@@ -1562,16 +1571,17 @@ function selectVehicle(type) {
   document.querySelectorAll('.picker button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === type)));
   document.getElementById('vehName').textContent = SPECS[type].name;
   if (typeof phase !== 'undefined' && phase === 'drive') {
+    document.body.classList.toggle('flying', !!SPECS[type].air);
     document.querySelector('#pedal .gas').textContent = SPECS[type].air ? 'FLY' : 'GAS';
     document.querySelector('#pedal .brk').textContent = SPECS[type].air ? 'LAND' : 'BRAKE';
-    if (SPECS[type].air) toast(type === 'heli' ? 'Gas to lift off and fly · steer to turn · brake to come down and land' : 'Gas to speed down the field and take off · steer to turn · brake to slow down and land', 4.5);
+    if (SPECS[type].air) toast(type === 'heli' ? 'Gas to lift off and fly · steer to turn · ▲ ▼ or the right stick for height' : 'Gas to take off · steer to turn · ▲ ▼ or the right stick for height · brake to land', 4.5);
   }
 }
 
 // ---------- Input ----------
 const keys = {};
-const touch = { steer: 0, throttle: 0, brake: 0 };
-const KEYMAP = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'hand' };
+const touch = { steer: 0, throttle: 0, brake: 0, climb: 0 };
+const KEYMAP = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'hand', KeyE: 'climb', PageUp: 'climb', KeyQ: 'dive', PageDown: 'dive' };
 addEventListener('keydown', e => {
   if (quiz.open) { quizKey(e); e.preventDefault(); return; }
   if (!pinEl.hidden) { if (e.code === 'Escape') { pinEl.hidden = true; pin.then = null; } return; }
@@ -1591,6 +1601,7 @@ addEventListener('keyup', e => { if (KEYMAP[e.code]) keys[KEYMAP[e.code]] = fals
 // Let go of everything: keys, sliders and camera drags. Used whenever the page or a dialog could swallow the "finger up"
 function releaseControls() {
   for (const k in keys) keys[k] = false;
+  touch.climb = 0;
   for (const sl of sliders) if (sl.held() || touch.throttle || touch.brake || touch.steer) sl.release();
   if (cam.drag) { cam.drag = null; canvas.classList.remove('dragging'); }
 }
@@ -1598,7 +1609,7 @@ addEventListener('blur', releaseControls);
 addEventListener('pagehide', releaseControls);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseControls(); });
 // No finger on the screen means nothing can be held down
-for (const ev of ['touchend', 'touchcancel']) addEventListener(ev, e => { if (!e.touches.length) for (const sl of sliders) if (sl.held()) sl.release(); }, true);
+for (const ev of ['touchend', 'touchcancel']) addEventListener(ev, e => { if (!e.touches.length) { touch.climb = 0; for (const sl of sliders) if (sl.held()) sl.release(); } }, true);
 
 canvas.addEventListener('pointerdown', e => {
   if (cam.drag !== null) return;
@@ -1659,7 +1670,9 @@ function readInput() {
     steer: clamp((keys.right ? 1 : 0) - (keys.left ? 1 : 0) + touch.steer * Math.abs(touch.steer) + pad.steer + (tilt.on ? tilt.steer : 0), -1, 1),
     throttle: Math.max(keys.up ? 1 : 0, touch.throttle, pad.throttle, tilt.on ? Math.max(0, tilt.pedal) : 0),
     brake: Math.max(keys.down ? 1 : 0, touch.brake, pad.brake, tilt.on ? Math.max(0, -tilt.pedal) : 0),
-    hand: !!keys.hand || pad.hand
+    hand: !!keys.hand || pad.hand,
+    // Flying only: up and down, separate from the gas so speed stays the same
+    climb: clamp((keys.climb ? 1 : 0) - (keys.dive ? 1 : 0) + touch.climb + (pad.climb || 0), -1, 1)
   };
   if (race.state === 'countdown') { inp.throttle = 0; inp.brake = 1; }
   return inp;
@@ -1799,7 +1812,7 @@ function collideCar(s) {
 // ---------- Flying ----------
 // Made simple for a young pilot: gas takes off and flies, steering turns and banks, brake slows down and lands.
 // The height looks after itself: planes climb to cruising height once they're fast enough and clear the hills ahead.
-let flyToast = 0;
+let flyToast = 0, flyH = 0;
 function flyPhysics(dt, inp) {
   const s = SPECS[car.type], heli = car.type === 'heli', noFuel = prog.fuel <= 0;
   car.steer += (inp.steer - car.steer) * Math.min(1, dt * 3);
@@ -1807,16 +1820,19 @@ function flyPhysics(dt, inp) {
   let vf = car.vx * fx + car.vz * fz;
   const top = s.maxSpeed * speedMul() * (SPEED_LIMIT[settings.speed] || 1), gas = noFuel ? 0 : inp.throttle;
   const alt = car.y - groundHeight(car.x, car.z);
+  // Up/down control: hold it to climb or dive, let go to stay at that height
+  const cl = Math.abs(inp.climb || 0) < 0.15 ? 0 : noFuel ? Math.min(0, inp.climb) : inp.climb;
+  if (car.grounded) flyH = car.y + s.cruise; else if (cl) flyH = car.y;
   let target, vyTarget = 0;
   if (heli) {
     // Lift straight up first, then fly forward; letting go hovers, brake comes down
     target = alt > 3 ? gas * top : 0;
-    vyTarget = gas > 0 ? clamp((s.cruise - alt) * 0.6, 0, 7) : inp.brake > 0 ? -6 * inp.brake : noFuel ? -3 : 0;
+    vyTarget = cl ? cl * 8 : inp.brake > 0 ? -6 * inp.brake : noFuel ? -3 : car.grounded ? (gas > 0 ? 5 : 0) : clamp((flyH - car.y) * 0.6, -6, 7);
   } else if (car.grounded) target = gas * top;
   else {
     const sink = inp.brake > 0 || noFuel;
     target = sink ? s.takeoff * 0.7 : gas > 0 ? top * (0.6 + 0.4 * gas) : Math.max(vf, s.takeoff * 1.3);
-    vyTarget = sink || vf < s.takeoff ? -4.5 : clamp((s.cruise - alt) * 0.35, -6, 9);
+    vyTarget = sink || vf < s.takeoff ? -4.5 : cl ? cl * 11 : clamp((flyH - car.y) * 0.5, -6, 9);
   }
   const rate = target > vf ? s.accel : car.grounded && inp.brake > 0 ? s.brake : s.accel * 0.6;
   vf += clamp(target - vf, -rate * dt, rate * dt);
@@ -1831,9 +1847,9 @@ function flyPhysics(dt, inp) {
   collideCar(s);
   const ground = groundHeight(car.x, car.z);
   if (car.grounded) {
-    if (gas > 0 && (heli || vf > s.takeoff)) {
+    if (cl >= 0 && (heli ? gas > 0 || cl > 0 : gas > 0 && vf > s.takeoff)) {
       car.grounded = false; car.vy = 2;
-      if (simTime - flyToast > 8) { flyToast = simTime; toast('Up we go! ✈️ Brake to come down and land', 2.5); }
+      if (simTime - flyToast > 8) { flyToast = simTime; toast(document.body.classList.contains('pad') ? 'Up we go! ✈️ Right stick up and down changes your height' : 'Up we go! ✈️ ▲ ▼ change your height · brake lands', 3); }
     } else { car.y = ground; car.vy = 0; }
   }
   if (!car.grounded) {
@@ -1843,6 +1859,7 @@ function flyPhysics(dt, inp) {
       const ahead = Math.max(groundHeight(car.x + fx * vf * 1.5, car.z + fz * vf * 1.5), groundHeight(car.x + fx * vf * 3, car.z + fz * vf * 3));
       if (car.y < ahead + 8) car.vy = Math.max(car.vy, (ahead + 8 - car.y) * 1.2);
     }
+    if (alt >= 150 && car.vy > 0) car.vy = 0;
     car.y = Math.min(car.y + car.vy * dt, ground + 160);
     if (car.y <= ground) {
       car.y = ground;
@@ -2038,7 +2055,7 @@ const ENGINE = { atv: { lo: 34, hi: 118, gears: 5 }, truck: { lo: 25, hi: 78, ge
 // Ask a paused sound engine to restart; if it still isn't playing a moment later, the next tap builds a new one
 function tryResume() {
   const ctx = audio.ctx;
-  if (!ctx || ctx.state === 'running') return;
+  if (!ctx || ctx.state === 'running' || audio.away) return;
   ctx.resume().catch(() => {});
   setTimeout(() => { if (audio.ctx === ctx && audio.on && ctx.state !== 'running') audio.stale = true; if (typeof syncSoundBtn === 'function') syncSoundBtn(); }, 700);
 }
@@ -2086,7 +2103,8 @@ function initAudio(fresh) {
 function updateAudio(dt, inp) {
   const a = audio;
   if (!a.ctx || !a.on) return;
-  if (phase !== 'drive') { for (const g of [a.eng, a.gravel.g, a.water.g, a.wind.g]) g.gain.setTargetAtTime(0, a.ctx.currentTime, 0.1); return; }
+  // Quiet at home and while any window is open: the engine only runs while riding
+  if (phase !== 'drive' || document.body.classList.contains('modal')) { for (const g of [a.eng, a.gravel.g, a.water.g, a.wind.g]) g.gain.setTargetAtTime(0, a.ctx.currentTime, 0.1); return; }
   const t = a.ctx.currentTime, e = ENGINE[car.type], s = SPECS[car.type];
   const speed = Math.hypot(car.vx, car.vz), f = clamp(speed / s.maxSpeed, 0, 1.05);
   const gp = f * e.gears, gear = Math.min(e.gears - 1, Math.floor(gp)), within = gp - gear;
@@ -2153,14 +2171,21 @@ soundSel.addEventListener('change', () => setSound(soundSel.value === 'on'));
 const unlockAudio = e => {
   // Remember whether the speaker button was asking for a tap before this tap starts the sound
   if ((e.type === 'pointerdown' || e.type === 'keydown') && e.target && e.target.closest && e.target.closest('#soundBtn')) soundBtn.dataset.wasStuck = audio.on && (!audio.ctx || audio.ctx.state !== 'running' || audio.stale) ? '1' : '';
+  if (!document.hidden) audio.away = false;
   initAudio(); syncSoundBtn();
 };
 for (const ev of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) addEventListener(ev, unlockAudio, true);
-document.addEventListener('visibilitychange', () => {
-  if (!audio.ctx) return;
-  if (document.hidden) audio.ctx.suspend(); else if (audio.on) tryResume();
-});
-addEventListener('pageshow', () => { if (audio.on) tryResume(); });
+// Leaving the game (another tab, another app, closing it) stops all sound until you come back
+function soundAway(away) {
+  audio.away = away;
+  if (away) { if (audio.ctx) audio.ctx.suspend().catch(() => {}); try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* optional */ } }
+  else if (audio.on) tryResume();
+}
+document.addEventListener('visibilitychange', () => soundAway(document.hidden));
+addEventListener('pagehide', () => soundAway(true));
+addEventListener('blur', () => soundAway(true));
+addEventListener('focus', () => soundAway(document.hidden));
+addEventListener('pageshow', () => soundAway(document.hidden));
 // When the browser has paused sound and only a tap can restart it (e.g. playing with a controller), show a button for that
 const soundBtn = document.getElementById('soundBtn');
 // The speaker button: tap to mute or unmute; it blinks when Safari has paused sound and a tap will bring it back
@@ -2728,6 +2753,7 @@ function drawModeMap() {
 const pad = { steer: 0, throttle: 0, brake: 0, hand: false, prev: [], seen: false };
 function pollGamepad() {
   let gp = null;
+  pad.climb = 0;
   // Prefer a controller the browser maps to the standard Xbox layout
   try { for (const g of (navigator.getGamepads ? navigator.getGamepads() : [])) if (g && g.connected && (!gp || (g.mapping === 'standard' && gp.mapping !== 'standard'))) gp = g; } catch (e) { /* not allowed here */ }
   if (!gp) { pad.steer = pad.throttle = pad.brake = 0; pad.hand = false; if (!$('settings').hidden) padTest(null); return; }
@@ -2757,7 +2783,10 @@ function pollGamepad() {
   // Right stick looks around (standard layout only; elsewhere axes 2 and 3 can be triggers)
   const lnow = performance.now() / 1000, ldt = Math.min(0.05, lnow - (pad.lookT || lnow)); pad.lookT = lnow;
   const lx = std ? gp.axes[2] || 0 : 0, ly = std ? gp.axes[3] || 0 : 0;
-  if (Math.abs(lx) > 0.2 || Math.abs(ly) > 0.2) { cam.yaw -= lx * 2.4 * ldt; cam.pitch = clamp(cam.pitch + ly * 1.2 * ldt, 0.04, 1.1); cam.lastDrag = lnow; }
+  // While flying, the right stick's up and down climbs and dives (push up to go up); sideways still looks around
+  const flyStick = phase === 'drive' && SPECS[car.type].air;
+  if (flyStick) pad.climb = Math.abs(ly) < 0.2 ? 0 : -(ly - Math.sign(ly) * 0.2) / 0.8;
+  if (Math.abs(lx) > 0.2 || (!flyStick && Math.abs(ly) > 0.2)) { cam.yaw -= lx * 2.4 * ldt; if (!flyStick) cam.pitch = clamp(cam.pitch + ly * 1.2 * ldt, 0.04, 1.1); cam.lastDrag = lnow; }
   if (phase !== 'drive') { homePad(edge); pad.prev = gp.buttons.map(b => b.pressed); return; }
   // D-pad left/right highlights a vehicle, A switches to it at the map center, B cancels
   if (edge(14)) vehPick(-1);
@@ -3622,6 +3651,12 @@ function updateGemBar(force) {
   document.body.classList.toggle('has-jump', !!prog.powers.jump);
 }
 $('turboBtn').addEventListener('click', e => { useTurbo(); e.currentTarget.blur(); });
+// Hold ▲ or ▼ to fly higher or lower
+for (const [id, dir] of [['upBtn', 1], ['downBtn', -1]]) {
+  const b = $(id), up = () => { if (touch.climb === dir) touch.climb = 0; b.classList.remove('on'); };
+  b.addEventListener('pointerdown', e => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch (err) { /* capture is optional */ } touch.climb = dir; b.classList.add('on'); });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, up);
+}
 $('jumpBtn').addEventListener('click', e => { useJump(); e.currentTarget.blur(); });
 
 // ---- Badges ----
@@ -4165,7 +4200,9 @@ function setPhase(p) {
   homeUI.hidden = p !== 'pick';
   walkHint.hidden = p !== 'walk';
   if (p !== 'walk') rideBtn.hidden = true;
-  const flying = SPECS[car.type].air, tags = p === 'drive' ? ['STEER', flying ? 'FLY' : 'GAS', flying ? 'LAND' : 'BRAKE'] : ['TURN', 'WALK', 'BACK'];
+  const flying = SPECS[car.type].air;
+  document.body.classList.toggle('flying', p === 'drive' && flying);
+  const tags = p === 'drive' ? ['STEER', flying ? 'FLY' : 'GAS', flying ? 'LAND' : 'BRAKE'] : ['TURN', 'WALK', 'BACK'];
   document.querySelector('#steer .tag').textContent = tags[0];
   document.querySelector('#pedal .gas').textContent = tags[1];
   document.querySelector('#pedal .brk').textContent = tags[2];

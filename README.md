@@ -27,7 +27,7 @@ Settings → Parent corner is behind a 4-digit parent PIN. Each day starts with 
 
 ## Flying
 
-The airplane, helicopter and fighter jet fly with the same controls as driving: gas speeds down the field and takes off (the helicopter lifts straight up), steering turns, and brake comes down and lands. The height looks after itself and stays clear of the hills. At home, the ⚙️ button at the top right opens Settings, the Parent corner and the player list.
+The airplane, helicopter and fighter jet fly with the same controls as driving: gas speeds down the field and takes off (the helicopter lifts straight up), steering turns, and brake comes down and lands. The right stick (up and down), the ▲ ▼ touch buttons or the E and Q keys change the height without changing speed; let go and it holds that height and stays clear of the hills. At home, the ⚙️ button at the top right opens Settings, the Parent corner and the player list.
 
 ## Play
 

@@ -2971,11 +2971,19 @@ const modelsLoaded = (async () => {
   try {
     await loadScript('lib/GLTFLoader.js'); await loadScript('lib/SkeletonUtils.js');
     const ld = new THREE.GLTFLoader();
-    await Promise.all(Object.keys(MODEL_FIT).map(n => new Promise(res => ld.load(`models/${n}.glb`, g => {
-      // The game draws colours as written, so undo the loader's colour conversion
-      g.scene.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.color.convertLinearToSRGB(); o.material.roughness = 0.9; o.material.metalness = 0; o.frustumCulled = false; } });
-      MODELS[n] = g; res();
-    }, undefined, () => res()))));
+    await Promise.all(Object.keys(MODEL_FIT).map(async n => {
+      try {
+        // Each model is a .glb file packed as text inside a small script, so any web host can serve it
+        await loadScript(`models/${n}.js`);
+        const bin = atob(window.BCR_MODELS[n]), buf = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+        delete window.BCR_MODELS[n];
+        const g = await new Promise((res, rej) => ld.parse(buf.buffer, '', res, rej));
+        // The game draws colours as written, so undo the loader's colour conversion
+        g.scene.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.color.convertLinearToSRGB(); o.material.roughness = 0.9; o.material.metalness = 0; o.frustumCulled = false; } });
+        MODELS[n] = g;
+      } catch (e) { /* this one keeps its built-in shape */ }
+    }));
   } catch (e) { /* keep the built-in shapes */ }
 })();
 // A fresh animated copy of a model: { root, play(name, speed) , tick(dt) }

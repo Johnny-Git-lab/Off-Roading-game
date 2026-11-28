@@ -8,7 +8,7 @@ Drive a quad, a pickup truck or a dirt bike around a valley with a river, forest
 
 Twelve gem houses hide around the valley. Stop at a door to get a question (read out loud), then a small counting or number job inside. Pick the subjects in Settings: Reading, Writing (spelling), Math, Science and Bible (a short character story first, then "which character is this?" later), plus Easier / Just right / Harder. A correct answer before the timer runs out earns 5 points; after the timer, 4.
 
-- 🪙 Coins buy vehicles in the shop lot next to the garage (dune buggy, monster truck; aircraft coming later).
+- 🪙 Coins buy vehicles in the shop lot next to the garage (dune buggy, monster truck, airplane, helicopter, fighter jet).
 - 💎 Gems buy upgrades at the garage workbench (engine, tires, gas tank, paint).
 - ⛽ Fuel fills the tank. When it runs dry you can still crawl along slowly.
 - ⭐ Stars unlock superpowers: turbo, super jump, bear buddy, fuel saver.
@@ -24,6 +24,10 @@ Settings → Parent corner is behind a 4-digit parent PIN. Each day starts with 
 - **Keyboard:** WASD or the arrow keys to drive, Space for the handbrake, R to reset, C to change the camera, H for the horn.
 - **Touch:** the steering slider is on the left; the gas and brake slider is on the right.
 - **Game controller:** RT or A for gas, LT or B to brake, left stick steers, RB handbrake, Y camera, X horn, LB reset, left stick click jump, right stick click turbo, View steps the arrow through the gems and home, Menu opens the menu, D-pad left/right highlights a vehicle (A switches to it at the start, B cancels), right stick looks around, left stick up/down also drives. At home: D-pad or LB/RB picks the rider, A chooses, X or Y rides the vehicle you're standing next to. In menus and windows the D-pad moves, A presses (and steps a dropdown to its next choice), B closes. Settings → Game controller shows a live button test.
+
+## Flying
+
+The airplane, helicopter and fighter jet fly with the same controls as driving: gas speeds down the field and takes off (the helicopter lifts straight up), steering turns, and brake comes down and lands. The height looks after itself and stays clear of the hills. At home, the ⚙️ button at the top right opens Settings, the Parent corner and the player list.
 
 ## Play
 

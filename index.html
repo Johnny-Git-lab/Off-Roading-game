@@ -725,25 +725,34 @@ const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
 // ---------- World shape ----------
 const SIZE = 800, HALF = SIZE / 2, SEG = 400, STEP = SIZE / SEG, N = SEG + 1;
+// The home valley above is the detailed middle of a much bigger world; the land around it uses a coarser grid
+const WORLD = 1408, OSTEP = 16, ON = 2 * WORLD / OSTEP + 1;
 const RIVER_W = 12, TW = 6; // river half-width, trail half-width
 const riverX = z => 70 + 55 * Math.sin(z / 90) + 25 * Math.sin(z / 41 + 1);
 
 function baseHeight(x, z) {
   let h = fbm(x / 140 + 7.3, z / 140 - 2.1) * 26 + fbm(x / 45 + 100, z / 45) * 5 + fbm(x / 12, z / 12 + 50) * 0.6;
-  // Mountains ring the valley, with a gap where the river leaves it
-  h += smooth(290, 395, Math.max(Math.abs(x), Math.abs(z))) * 38 * (1 - smooth(200, 300, z) * smooth(120, 45, Math.abs(x - riverX(z))));
+  // Around the home valley: bigger hills, then a wall of mountains at the edge of the world with a gap where the river leaves
+  const m = Math.max(Math.abs(x), Math.abs(z)), corridor = smooth(150, 50, Math.abs(x - riverX(z)));
+  h += smooth(330, 760, m) * (fbm(x / 430 + 3.1, z / 430 + 8.7) * 70 + 16) * (1 - 0.85 * corridor);
+  h += smooth(WORLD - 440, WORLD - 30, m) * 135 * (1 - corridor * smooth(WORLD - 700, WORLD - 440, z));
   return h;
 }
 const CENTER_H = baseHeight(0, 0);
 // The river only ever runs downhill (toward +z): its bed follows the land but never climbs again
-const RIVER_BED = (() => { const n = SIZE / 2 + 1, a = new Float32Array(n); let b = Infinity; for (let i = 0; i < n; i++) { const z = -HALF + i * 2; b = Math.min(b - 0.012, baseHeight(riverX(z), z)); a[i] = b; } return a; })();
-const riverBed = z => { const f = Math.max(0, Math.min(RIVER_BED.length - 1, (z + HALF) / 2)), i = Math.min(RIVER_BED.length - 2, Math.floor(f)); return RIVER_BED[i] + (RIVER_BED[i + 1] - RIVER_BED[i]) * (f - i); };
+const RIVER_BED = (() => { const n = WORLD + 1, a = new Float32Array(n); let b = Infinity; for (let i = 0; i < n; i++) { const z = -WORLD + i * 2; b = Math.min(b - 0.012, baseHeight(riverX(z), z)); a[i] = b; } return a; })();
+const bedAt = z => { const f = Math.max(0, Math.min(RIVER_BED.length - 1, (z + WORLD) / 2)), i = Math.min(RIVER_BED.length - 2, Math.floor(f)); return RIVER_BED[i] + (RIVER_BED[i + 1] - RIVER_BED[i]) * (f - i); };
+// Outside the valley the bed is read off the coarse grid's rows, so the water sits exactly on that simpler ground
+const riverBed = z => { if (Math.abs(z) < HALF) return bedAt(z); const z0 = Math.floor((z + WORLD) / OSTEP) * OSTEP - WORLD; return lerp(bedAt(z0), bedAt(z0 + OSTEP), (z - z0) / OSTEP); };
+const farOut = (x, z) => smooth(HALF - 60, HALF - 10, Math.max(Math.abs(x), Math.abs(z))); // 0 in the valley, 1 beyond it
 function preHeight(x, z) {
   let h = baseHeight(x, z);
   h = lerp(h, CENTER_H, smooth(45, 18, Math.hypot(x, z)));
   // Where the river has to cut through higher ground, the valley around it opens wider so the banks stay gentle
   const cx = riverX(z), d = Math.abs(x - cx), bed = riverBed(z), cut = Math.max(0, baseHeight(cx, z) - bed);
-  return lerp(h, bed, smooth(RIVER_W * 2.6 + cut * 3, RIVER_W * 0.9, d));
+  // Beyond the valley the river is a wide, shallow flat instead of a narrow channel
+  const far = farOut(x, z);
+  return lerp(h, bed - 1.3 * far, smooth(RIVER_W * 2.6 + cut * 3 + 44 * far, RIVER_W * 0.9 + 27 * far, d));
 }
 const waterLevel = z => riverBed(z) - 1.0;
 
@@ -853,9 +862,21 @@ function finalHeight(x, z) {
     h = lerp(h, th, blend);
   }
   const d = Math.abs(x - riverX(z));
-  h -= 3.2 * (1 - 0.55 * blend) * smooth(RIVER_W, 0, d); // channel; shallower ford where the trail crosses
+  h -= 3.2 * (1 - 0.55 * blend) * smooth(RIVER_W, 0, d) * (1 - farOut(x, z)); // channel; shallower ford where the trail crosses
+  // The valley's rim meets the coarser land around it exactly, so there is no crack between the two
+  const rim = Math.max(Math.abs(x), Math.abs(z));
+  if (rim > HALF - 18) h = lerp(h, gridHeight(OH, ON, WORLD, OSTEP, x, z), smooth(HALF - 18, HALF - 2, rim));
   return { h, q };
 }
+function gridHeight(H, n, half, step, x, z) {
+  const gx = clamp((x + half) / step, 0, n - 1 - 1e-4), gz = clamp((z + half) / step, 0, n - 1 - 1e-4);
+  const i = Math.floor(gx), j = Math.floor(gz), fx = gx - i, fz = gz - j;
+  const h00 = H[j * n + i], h10 = H[j * n + i + 1], h01 = H[(j + 1) * n + i], h11 = H[(j + 1) * n + i + 1];
+  if (fx + fz < 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+  return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
+}
+const OH = new Float32Array(ON * ON);
+for (let j = 0; j < ON; j++) for (let i = 0; i < ON; i++) OH[j * ON + i] = preHeight(-WORLD + i * OSTEP, -WORLD + j * OSTEP);
 const heights = new Float32Array(N * N);
 const trackD = new Float32Array(N * N), trackLat = new Float32Array(N * N);
 for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
@@ -863,11 +884,7 @@ for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
   heights[k] = r.h; trackD[k] = r.q.d; trackLat[k] = r.q.lat;
 }
 function groundHeight(x, z) {
-  const gx = clamp((x + HALF) / STEP, 0, SEG - 1e-4), gz = clamp((z + HALF) / STEP, 0, SEG - 1e-4);
-  const i = Math.floor(gx), j = Math.floor(gz), fx = gx - i, fz = gz - j;
-  const h00 = heights[j * N + i], h10 = heights[j * N + i + 1], h01 = heights[(j + 1) * N + i], h11 = heights[(j + 1) * N + i + 1];
-  if (fx + fz < 1) return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
-  return h11 + (h01 - h11) * (1 - fx) + (h10 - h11) * (1 - fz);
+  return Math.abs(x) <= HALF && Math.abs(z) <= HALF ? gridHeight(heights, N, HALF, STEP, x, z) : gridHeight(OH, ON, WORLD, OSTEP, x, z);
 }
 
 // ---------- Renderer / scene ----------
@@ -879,9 +896,9 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const maxAniso = renderer.capabilities.getMaxAnisotropy();
 const scene = new THREE.Scene();
 const HORIZON = new THREE.Color('#cfdde6');
-scene.fog = new THREE.Fog(HORIZON, 170, 620);
+scene.fog = new THREE.Fog(HORIZON, 220, 1250); // far enough to see the mountains around the wider world
 scene.background = HORIZON;
-const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 1400);
+const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 2600);
 
 const SUN_OFF = new THREE.Vector3(-80, 140, 55);
 scene.add(new THREE.HemisphereLight(0xd8e8ff, 0x4d5a2c, 0.62));
@@ -894,7 +911,7 @@ sun.shadow.bias = -0.0008;
 scene.add(sun, sun.target);
 
 // Sky dome with a soft sun
-const sky = new THREE.Mesh(new THREE.SphereGeometry(1000, 32, 16), new THREE.ShaderMaterial({
+const sky = new THREE.Mesh(new THREE.SphereGeometry(2400, 32, 16), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false,
   uniforms: { top: { value: new THREE.Color('#5b8fc4') }, horizon: { value: HORIZON }, sunDir: { value: SUN_OFF.clone().normalize() } },
   vertexShader: 'varying vec3 vDir; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vDir = w.xyz - cameraPosition; gl_Position = projectionMatrix * viewMatrix * w; }',
@@ -928,6 +945,15 @@ const waterTex = noiseTexture(128, (x, y) => 0.5 + 0.5 * (Math.sin(x / 128 * Mat
   const cGrassLo = new THREE.Color('#47702c'), cGrassHi = new THREE.Color('#8a9c48'), cDry = new THREE.Color('#a39a5a');
   const cDirt = new THREE.Color('#86663f'), cMud = new THREE.Color('#6c5a3c'), cRock = new THREE.Color('#8d8a7c');
   const cTrail = new THREE.Color('#9a7a52'), cRut = new THREE.Color('#6e553a'), cWetMud = new THREE.Color('#3f3123'), tmp = new THREE.Color();
+  const cSnow = new THREE.Color('#eef2f6');
+  const landColor = (x, z, h, slope) => {
+    tmp.copy(cGrassLo).lerp(cGrassHi, clamp(smooth(-12, 22, h) * 0.8 + fbm(x / 20, z / 20) * 0.3, 0, 1));
+    tmp.lerp(cDry, smooth(0.2, 0.7, fbm(x / 60 + 9, z / 60)) * 0.5);
+    tmp.lerp(cDirt, smooth(0.35, 0.8, slope));
+    tmp.lerp(cRock, smooth(30, 55, h) * 0.7);
+    tmp.lerp(cSnow, smooth(92, 118, h + fbm(x / 30, z / 30) * 8));
+    tmp.lerp(cMud, smooth(RIVER_W * 1.5, RIVER_W * 0.8, Math.abs(x - riverX(z))) * (1 - farOut(x, z)));
+  };
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
     const k = j * N + i, x = -HALF + i * STEP, z = -HALF + j * STEP, h = heights[k];
     pos[k * 3] = x; pos[k * 3 + 1] = h; pos[k * 3 + 2] = z;
@@ -935,11 +961,7 @@ const waterTex = noiseTexture(128, (x, y) => 0.5 + 0.5 * (Math.sin(x / 128 * Mat
     const hx = heights[j * N + Math.min(SEG, i + 1)] - heights[j * N + Math.max(0, i - 1)];
     const hz = heights[Math.min(SEG, j + 1) * N + i] - heights[Math.max(0, j - 1) * N + i];
     const slope = Math.hypot(hx, hz) / (2 * STEP);
-    tmp.copy(cGrassLo).lerp(cGrassHi, clamp(smooth(-12, 22, h) * 0.8 + fbm(x / 20, z / 20) * 0.3, 0, 1));
-    tmp.lerp(cDry, smooth(0.2, 0.7, fbm(x / 60 + 9, z / 60)) * 0.5);
-    tmp.lerp(cDirt, smooth(0.35, 0.8, slope));
-    tmp.lerp(cRock, smooth(30, 55, h) * 0.7);
-    tmp.lerp(cMud, smooth(RIVER_W * 1.5, RIVER_W * 0.8, Math.abs(x - riverX(z))));
+    landColor(x, z, h, slope);
     const td = trackD[k];
     if (td < TW + 3) {
       const trail = cTrail.clone().lerp(cRut, smooth(0.9, 0, Math.abs(Math.abs(trackLat[k]) - 1.9)) * 0.7);
@@ -964,15 +986,34 @@ const waterTex = noiseTexture(128, (x, y) => 0.5 + 0.5 * (Math.sin(x / 128 * Mat
   const terrain = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, map: grassTex }));
   terrain.receiveShadow = true;
   scene.add(terrain);
+  // The wider world around the valley: same colours, bigger squares, with the middle left open for the valley
+  {
+    const pos = new Float32Array(ON * ON * 3), col = new Float32Array(ON * ON * 3), uv = new Float32Array(ON * ON * 2), idx = [];
+    for (let j = 0; j < ON; j++) for (let i = 0; i < ON; i++) {
+      const k = j * ON + i, x = -WORLD + i * OSTEP, z = -WORLD + j * OSTEP, h = OH[k];
+      pos[k * 3] = x; pos[k * 3 + 1] = h; pos[k * 3 + 2] = z; uv[k * 2] = x / 5; uv[k * 2 + 1] = z / 5;
+      const hx = OH[j * ON + Math.min(ON - 1, i + 1)] - OH[j * ON + Math.max(0, i - 1)], hz = OH[Math.min(ON - 1, j + 1) * ON + i] - OH[Math.max(0, j - 1) * ON + i];
+      landColor(x, z, h, Math.hypot(hx, hz) / (2 * OSTEP));
+      col[k * 3] = tmp.r; col[k * 3 + 1] = tmp.g; col[k * 3 + 2] = tmp.b;
+      if (i < ON - 1 && j < ON - 1 && !(x >= -HALF && x + OSTEP <= HALF && z >= -HALF && z + OSTEP <= HALF)) idx.push(k, k + ON, k + 1, k + 1, k + ON, k + ON + 1);
+    }
+    const og = new THREE.BufferGeometry();
+    og.setAttribute('position', new THREE.BufferAttribute(pos, 3)); og.setAttribute('color', new THREE.BufferAttribute(col, 3)); og.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    og.setIndex(idx); og.computeVertexNormals();
+    const outer = new THREE.Mesh(og, terrain.material); outer.receiveShadow = true; scene.add(outer);
+  }
 }
 
 // River ribbon at water level
 let waterMat;
 {
-  const rows = 400, verts = [], uvs = [], ind = [];
+  const zs = [], verts = [], uvs = [], ind = [];
+  for (let z = -WORLD; z <= WORLD; z += Math.abs(z) < HALF ? 2 : 4) zs.push(z);
+  const rows = zs.length - 1;
   for (let r = 0; r <= rows; r++) {
-    const z = -HALF + (r / rows) * SIZE, cx = riverX(z), y = waterLevel(z);
-    verts.push(cx - RIVER_W, y, z, cx + RIVER_W, y, z);
+    // Wider water out on the flats beyond the valley
+    const z = zs[r], cx = riverX(z), y = waterLevel(z), w = RIVER_W + 10 * smooth(HALF - 60, HALF - 10, Math.abs(z));
+    verts.push(cx - w, y, z, cx + w, y, z);
     uvs.push(0, z / 24, 1, z / 24);
     if (r < rows) { const a = r * 2; ind.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
   }
@@ -1172,6 +1213,7 @@ const obstacleSpots = (fracs, gap) => fracs.map(f => spot(f, i => riverDist(i) >
 }
 
 // ---------- Scenery: trees, rocks, bushes, grass ----------
+const farForests = []; // { x, z, r, meshes } per sector of the wider world
 function openGround(x, z, trackGap, riverGap) {
   if (Math.hypot(x, z) < 34) return false;
   { const [t, w] = runwayAt(x, z); if (t > -20 && t < RUNWAY.len + 30 && Math.abs(w) < RUNWAY.hw + 14) return false; }
@@ -1221,6 +1263,33 @@ function openGround(x, z, trackGap, riverGap) {
     place(blobs, n * 3 + 2, x - 1.1 * sc, y + 4.4 * sc, z - 0.9 * sc, r * 9, 1.9 * sc, 1.7 * sc, 1.9 * sc, col);
     addCollider(x, z, 0.5 * sc, 7);
   });
+  // Pine forests across the wider world, built in sectors so the ones far from the camera can be skipped
+  {
+    const SECT = 6, SW = 2 * WORLD / SECT, lists = Array.from({ length: SECT * SECT }, () => []);
+    for (let tries = 0, n = 0; n < 4500 && tries < 90000; tries++) {
+      const x = (rnd() * 2 - 1) * (WORLD - 50), z = (rnd() * 2 - 1) * (WORLD - 50);
+      if (Math.max(Math.abs(x), Math.abs(z)) < HALF - 8 || Math.abs(x - riverX(z)) < 46) continue;
+      if (fbm(x / 170 + 5, z / 170 - 2) < 0.02 && rnd() < 0.93) continue;
+      if (groundHeight(x, z) > 84) continue; // above the tree line
+      lists[Math.min(SECT - 1, Math.floor((z + WORLD) / SW)) * SECT + Math.min(SECT - 1, Math.floor((x + WORLD) / SW))].push([x, z, 0.8 + rnd() * 0.9, rnd()]);
+      n++;
+    }
+    // Simpler shapes than the valley's trees: there are thousands and most are seen from far away
+    const farTrunk = new THREE.CylinderGeometry(0.22, 0.4, 1, 4, 1, true); farTrunk.translate(0, 0.5, 0);
+    const farTier = new THREE.ConeGeometry(1, 1, 5, 1, true); farTier.translate(0, 0.5, 0);
+    lists.forEach((list, si) => {
+      if (!list.length) return;
+      const tr = instanced(farTrunk, barkMat, list.length, false), ti = instanced(farTier, foliageMat, list.length * 2, false);
+      list.forEach(([x, z, sc, r], k) => {
+        const y = groundHeight(x, z) - 0.3, hgt = 9 * sc * (0.85 + r * 0.4);
+        place(tr, k, x, y, z, 0, sc, hgt * 0.32, sc);
+        for (let t = 0; t < 2; t++) { const rad = 2.9 * sc * (1 - t * 0.32); place(ti, k * 2 + t, x, y + hgt * (0.2 + t * 0.32), z, r * 6 + t, rad, hgt * (0.58 - t * 0.1), rad, pineGreens[(Math.floor(r * 4) + t) % 4]); }
+        addCollider(x, z, 0.45 * sc, 12);
+      });
+      tr.frustumCulled = ti.frustumCulled = false;
+      farForests.push({ x: -WORLD + (si % SECT + 0.5) * SW, z: -WORLD + (Math.floor(si / SECT) + 0.5) * SW, r: SW * 0.71, meshes: [tr, ti] });
+    });
+  }
   // Scattered rocks
   const rocks = instanced(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: 0xffffff }), 260);
   for (let k = 0; k < 260; k++) {
@@ -1784,7 +1853,7 @@ function physics(dt, inp) {
   car.x += car.vx * dt;
   car.z += car.vz * dt;
 
-  const lim = HALF - 6;
+  const lim = WORLD - 40;
   if (Math.abs(car.x) > lim) { car.x = Math.sign(car.x) * lim; car.vx *= -0.3; }
   if (Math.abs(car.z) > lim) { car.z = Math.sign(car.z) * lim; car.vz *= -0.3; }
 
@@ -1895,8 +1964,9 @@ function flyPhysics(dt, inp) {
   if (car.grounded && !heli) car.heading -= s.turn * 1.6 * car.steer * Math.min(1, Math.abs(vf) / 5) * dt;
   else if (!car.grounded) car.heading -= s.turn * car.steer * dt;
   // Near the edge of the valley, swing back toward the middle
-  const lim = HALF - 6;
-  if (!car.grounded && Math.max(Math.abs(car.x), Math.abs(car.z)) > lim - 30) car.heading += wrapAngle(Math.atan2(-car.x, -car.z) - car.heading) * Math.min(1, dt * 1.2);
+  const lim = WORLD - 40;
+  // The faster the aircraft, the earlier it starts its turn back, so it never reaches the mountain wall
+  if (!car.grounded && Math.max(Math.abs(car.x), Math.abs(car.z)) > lim - 60 - Math.abs(vf) * 5) car.heading += wrapAngle(Math.atan2(-car.x, -car.z) - car.heading) * Math.min(1, dt * 1.2);
   fx = Math.sin(car.heading); fz = Math.cos(car.heading);
   car.vx = fx * vf; car.vz = fz * vf;
   car.x = clamp(car.x + car.vx * dt, -lim, lim); car.z = clamp(car.z + car.vz * dt, -lim, lim);
@@ -2528,7 +2598,7 @@ document.querySelectorAll('.picker button').forEach(b => b.addEventListener('cli
 
 // Trail map
 const mm = $('minimap'), mctx = mm.getContext('2d'), MMS = mm.width;
-const toMap = (x, z) => [(x + HALF) / SIZE * MMS, (z + HALF) / SIZE * MMS];
+const toMap = (x, z) => [clamp((x + HALF) / SIZE, 0.02, 0.98) * MMS, clamp((z + HALF) / SIZE, 0.02, 0.98) * MMS]; // far-away things sit on the map's edge
 const mapBase = document.createElement('canvas'); mapBase.width = mapBase.height = MMS;
 {
   const c = mapBase.getContext('2d');
@@ -4802,6 +4872,7 @@ function frame(now) {
   updateGemBar();
   poseVehicle(dt);
   updateAnimals(dt);
+  for (const f of farForests) { const on = Math.hypot(camera.position.x - f.x, camera.position.z - f.z) < f.r + 1250; for (const m of f.meshes) m.visible = on; }
   updatePuffs(dt);
   updateAudio(dt, lastInput);
   waterTex.offset.y -= dt * 0.08;

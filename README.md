@@ -37,7 +37,7 @@ At home, the ⚙️ button at the top right opens Settings, the Parent corner, t
 
 ## 3D models
 
-The deer, stags, foxes and the dog are free public-domain (CC0) models by [Quaternius](https://quaternius.com), stored in `models/` (each .glb file is packed as text inside a small script so any web host can serve it). They load after the game starts; if they can't be fetched the game falls back to its built-in block animals. `lib/` holds the three.js r128 glTF loader (MIT license). The river runs downhill the whole way and leaves the valley through a gap in the mountains.
+The deer, stags, foxes and the dog are free public-domain (CC0) models by [Quaternius](https://quaternius.com), stored in `models/` (each .glb file is packed as text inside a small script so any web host can serve it). They load after the game starts; if they can't be fetched the game falls back to its built-in block animals. `lib/` holds the three.js r128 glTF loader (MIT license). The world is about 2.8 km across: the detailed home valley with the trail sits in the middle, surrounded by hills, pine forests and snowy mountains on a coarser grid. The river runs downhill the whole way and leaves through a canyon in the mountains.
 
 ## Play
 

@@ -27,7 +27,13 @@ Settings → Parent corner is behind a 4-digit parent PIN. Each day starts with 
 
 ## Flying
 
-The airplane, helicopter and fighter jet fly with the same controls as driving: gas speeds down the field and takes off (the helicopter lifts straight up), steering turns, and brake comes down and lands. The right stick (up and down), the ▲ ▼ touch buttons or the E and Q keys change the height without changing speed; let go and it holds that height and stays clear of the hills. At home, the ⚙️ button at the top right opens Settings, the Parent corner and the player list.
+The airplane, helicopter and fighter jet start at the airstrip beside home. Hold the gas: the engine revs up first, then the plane rolls down the runway and lifts off once it is fast enough (it needs a much longer run on grass). The helicopter spins up its rotor and lifts straight up. Steering turns, and brake slows to landing speed and comes down gently.
+
+The right stick (up and down only), the ▲ ▼ touch buttons or the E and Q keys change the height without changing speed; let go and it holds that height and stays clear of the hills.
+
+Two gauges show while flying: an artificial horizon (how level the wings and nose are) and an altimeter (how high). Letting the speed drop too low stalls the plane and it falls until the gas is back on. A landing that is too hard, a dive into the ground, or touching down with the wings banked is a crash; how hard a landing can be follows the crash setting in Settings.
+
+At home, the ⚙️ button at the top right opens Settings, the Parent corner, the player list and "Change rider".
 
 ## Play
 

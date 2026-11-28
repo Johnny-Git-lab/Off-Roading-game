@@ -156,6 +156,20 @@ kbd { font-family: var(--font-display); font-size: 12px; padding: 0 5px; border:
   opacity: 0; transition: opacity 0.25s; pointer-events: none; font-variant-numeric: tabular-nums; z-index: 9;
 }
 .toast.show { opacity: 1; }
+/* Emergency alarm: a red banner under the points bar while a rescue is on */
+.alarm { position: fixed; left: 50%; top: calc(var(--edge) + 60px); transform: translateX(-50%); width: min(560px, calc(100% - 2 * var(--edge) - 2 * var(--map) - 12px));
+  display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; border-radius: 12px; background: rgba(120, 12, 8, 0.86); border: 2px solid #ff5a3d; color: #fff; z-index: 8; }
+.alarm[hidden] { display: none; }
+body:has(#alarm:not([hidden])) .toast { top: var(--alarmB, calc(var(--edge) + 130px)); }
+.alarm .txt { flex: 1; min-width: 0; }
+.alarm .t { font-family: var(--font-display); font-weight: 800; font-size: 17px; letter-spacing: 0.03em; line-height: 1.15; }
+.alarm .s { font-size: 14px; line-height: 1.25; margin-top: 2px; opacity: 0.95; }
+.alarm button { flex: none; min-height: 40px; padding: 0 12px; border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.5); background: rgba(0, 0, 0, 0.3); color: #fff; font: 700 14px/1 var(--font-display); cursor: pointer; }
+.alarm.ok { background: rgba(20, 90, 40, 0.88); border-color: #67c27a; }
+.alarm.flash { animation: alarmFlash 0.5s steps(2) 8; }
+@keyframes alarmFlash { 50% { background: rgba(230, 30, 20, 0.95); } }
+body.alarming::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 7; box-shadow: inset 0 0 70px 14px rgba(255, 30, 20, 0.6); animation: alarmEdge 0.5s ease-in-out infinite alternate; }
+@keyframes alarmEdge { from { opacity: 0.35; } to { opacity: 1; } }
 .toast .good { color: var(--good); }
 .toast .bad { color: var(--bad); }
 .count {
@@ -543,6 +557,11 @@ body.pad .ride-btn::after { content: " · X"; opacity: 0.6; }
     <option value="friendly">Friendly animals only</option>
     <option value="off">No animals</option>
   </select>
+  <label class="label" for="alarmSel">Emergency alarms</label>
+  <select id="alarmSel">
+    <option value="on">On · rescues pop up while riding</option>
+    <option value="off">Off</option>
+  </select>
   <label class="label" for="crashSel">Crashes</label>
   <select id="crashSel">
     <option value="never">Never crash</option>
@@ -693,6 +712,7 @@ body.pad .ride-btn::after { content: " · X"; opacity: 0.6; }
 </div>
 
 <div class="toast glass" id="toast" role="status" aria-live="polite"></div>
+<div class="alarm" id="alarm" role="alert" hidden><div class="txt"><div class="t" id="alarmT"></div><div class="s" id="alarmS"></div></div><button id="alarmSkip" aria-label="Skip this emergency">Skip</button></div>
 <div class="count" id="count" hidden></div>
 
 <div class="slider" id="steer" aria-hidden="true"><div class="fill"></div><div class="knob"></div><span class="tag">STEER</span></div>
@@ -1686,7 +1706,7 @@ function selectVehicle(type) {
     document.body.classList.toggle('flying', !!SPECS[type].air);
     document.querySelector('#pedal .gas').textContent = SPECS[type].air ? 'FLY' : 'GAS';
     document.querySelector('#pedal .brk').textContent = SPECS[type].air ? 'LAND' : 'BRAKE';
-    if (SPECS[type].air) toast(type === 'heli' ? 'Gas to lift off and fly · steer to turn · ▲ ▼ or the right stick for height' : 'Hold the gas to rev up and roll down the runway · ▲ ▼ or the right stick for height · brake to land', 4.5);
+    if (SPECS[type].air) toast(type === 'heli' ? 'Gas taxis · hold ▲ (or right stick up) to lift off · steer to turn · brake to land' : 'Gas to taxi and speed down the runway · press ▲ (or right stick up) to take off · brake to land', 5);
   }
 }
 
@@ -1935,7 +1955,8 @@ function flyPhysics(dt, inp) {
   const alt = car.y - groundHeight(car.x, car.z);
   // Up/down control: hold it to climb or dive, let go to stay at that height
   const cl = Math.abs(inp.climb || 0) < 0.15 ? 0 : noFuel ? Math.min(0, inp.climb) : inp.climb;
-  if (car.grounded) flyH = car.y + s.cruise; else if (cl) flyH = car.y;
+  // Let go of ▲ low down and it settles at a safe height; brake is how you land
+  if (car.grounded) flyH = car.y + s.cruise; else if (cl) flyH = car.y; else flyH = Math.max(flyH, groundHeight(car.x, car.z) + 12);
   // The engine takes a moment to rev up, and a plane needs a long run to reach flying speed
   const want = heli ? Math.max(gas, cl > 0 ? 1 : 0) : gas, r0 = car.rev || 0;
   car.rev = clamp(r0 + clamp(want - r0, -0.8 * dt, (car.grounded ? 0.45 : 1.5) * dt), 0, 1);
@@ -1944,8 +1965,9 @@ function flyPhysics(dt, inp) {
   let target, vyTarget = 0, stalled = false, glide = false;
   if (heli) {
     // Lift straight up first, then fly forward; letting go hovers, brake comes down
-    target = alt > 3 ? gas * top : 0;
-    vyTarget = cl ? cl * (cl < 0 ? 10.5 : 8) : inp.brake > 0 ? -5 * inp.brake : noFuel ? -3 : car.grounded ? (gas > 0 && !revving ? 5 : 0) : clamp((flyH - car.y) * 0.6, -6, 7);
+    // On the ground gas only taxis slowly on the wheels; ▲ lifts off once the rotor is up to speed
+    target = alt > 3 ? gas * top : car.grounded ? gas * 4 : 0;
+    vyTarget = cl ? cl * (cl < 0 ? 10.5 : 8) : inp.brake > 0 ? -5 * inp.brake : noFuel ? -3 : car.grounded ? 0 : clamp((flyH - car.y) * 0.6, -6, 7);
   } else if (car.grounded) target = revving && vf < 1 ? 0 : gas * top;
   else {
     // Wings need speed: below stall speed the plane drops. Brake slows to a safe landing speed and comes down gently.
@@ -1973,7 +1995,9 @@ function flyPhysics(dt, inp) {
   collideCar(s);
   const ground = groundHeight(car.x, car.z);
   if (car.grounded) {
-    if (cl >= 0 && (heli ? !revving && (gas > 0 || cl > 0) : gas > 0 && vf > s.takeoff)) {
+    // Aircraft only leave the ground when the pilot presses ▲ (or pushes the right stick up), and planes only once they're fast enough
+    if (cl > 0 && !heli && vf < s.takeoff && simTime - flyToast > 3) { flyToast = simTime; toast(`Not fast enough to lift off yet · keep the gas on · ${Math.round(vf * 3.6)} of ${Math.round(s.takeoff * 3.6)} km/h`, 1.6); }
+    if (cl > 0 && (heli ? !revving : gas > 0 && vf > s.takeoff)) {
       car.grounded = false; car.vy = 2;
       if (simTime - flyToast > 8) { flyToast = simTime; toast(document.body.classList.contains('pad') ? 'Up we go! ✈️ Right stick up and down changes your height' : 'Up we go! ✈️ ▲ ▼ change your height · brake lands', 3); }
     } else { car.y = ground; car.vy = 0; }
@@ -2279,6 +2303,7 @@ function sfx(kind, k = 1) {
     og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.12 * k, t + 0.12); og.gain.exponentialRampToValueAtTime(0.0001, t + 1.05);
     o.connect(og); og.connect(a.master); o.start(t); o.stop(t + 1.1);
   }
+  else if (kind === 'siren') for (let i = 0; i < 6; i++) tone(i % 2 ? 660 : 880, i * 0.32, 0.3, 'sawtooth', 0.06);
   else if (kind === 'horn') { tone(392, 0, 0.55, 'square', 0.07); tone(494, 0, 0.55, 'square', 0.06); }
   else if (kind === 'coin') { tone(1319, 0, 0.12, 'square', 0.07); tone(1760, 0.08, 0.35, 'square', 0.07); }
   else if (kind === 'ping') tone(600 + 900 * k, 0, 0.08, 'sine', 0.05 + 0.08 * k);
@@ -2395,9 +2420,12 @@ function poseVehicle(dt) {
   for (const st of m.steerers) st.rotation.y = -car.steer * 0.45;
   const air = m.body.userData.air;
   if (air && air.spin) air.spin.rotation[air.axis] += dt * (prog.fuel > 0 ? 8 + 48 * (car.rev || 0) : 3);
+  if (m.tevy) poseDressed(m.tevy, dt, car.wheelSpin, car.steer, prog.fuel > 0 ? 8 + 48 * (car.rev || 0) : 3);
   if (m.wheelSpin) m.wheelSpin.rotation.z = car.steer * 2.2;
   const ride = settings.camera === 'hood';
   for (const o of m.rideHide) o.visible = !ride;
+  // The truck and buggy keep their own cockpit for the Ride view; everything else shows the downloaded model
+  if (m.tevy) { const own = ride && VEHICLE_MODELS[car.type].rideOld; m.tevy.root.visible = !own; for (const o of m.tevy.old) o.visible = own; }
   if (ride) {
     const mph = Math.round(Math.hypot(car.vx, car.vz) * 2.237);
     if (mph !== gaugeShown) { gaugeShown = mph; drawGauge(mph, s.maxSpeed * 2.237); }
@@ -2415,7 +2443,7 @@ function poseVehicle(dt) {
 const camTarget = new THREE.Vector3(), desired = new THREE.Vector3();
 const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
 // Rider's-eye position (x, y, z in the vehicle body) and how far it looks down
-const RIDE = { atv: { eye: [0, 1.62, -0.3], down: 0.3 }, truck: { eye: [0.42, 2.06, -0.24], down: 0.1 }, bike: { eye: [0, 1.74, -0.18], down: 0.32 }, buggy: { eye: [0, 1.48, -0.34], down: 0.1 }, monster: { eye: [0.44, 3.12, -0.27], down: 0.14 }, plane: { eye: [0, 2.2, 0.7], down: 0.06 }, heli: { eye: [0, 2.0, 0.9], down: 0.12 }, jet: { eye: [0, 2.3, 1.5], down: 0.06 } };
+const RIDE = { atv: { eye: [0, 1.62, -0.3], down: 0.3 }, truck: { eye: [0.42, 2.06, -0.24], down: 0.1 }, bike: { eye: [0, 1.74, -0.18], down: 0.32 }, buggy: { eye: [0, 1.48, -0.34], down: 0.1 }, monster: { eye: [0.44, 3.12, -0.27], down: 0.14 }, plane: { eye: [0, 2.2, 0.7], down: 0.06 }, heli: { eye: [0.3, 1.2, 3.0], down: 0.12 }, jet: { eye: [0, 2.3, 1.5], down: 0.06 } };
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
 let lookTurn = 0;
 function setLens(fov, near) {
@@ -2632,8 +2660,8 @@ function drawMap() {
 const CRASH = { never: Infinity, tough: 16, normal: 11, easy: 7 };
 const STEER = { gentle: { gain: 0.55, ramp: 3.2 }, normal: { gain: 0.75, ramp: 4.5 }, sharp: { gain: 1, ramp: 7 } };
 const SPEED_LIMIT = { full: 1, fast: 0.8, easy: 0.6 };
-const settings = Object.assign({ gfx: 'auto', crash: 'tough', camera: 'chase', steer: 'normal', speed: 'full', assist: 'off', animals: 'all' }, store.get('bcr-settings-v1', {}));
-for (const [k, id] of [['gfx', 'gfxSel'], ['crash', 'crashSel'], ['camera', 'camSel'], ['steer', 'steerSel'], ['speed', 'speedSel'], ['assist', 'assistSel'], ['animals', 'animalSel']]) {
+const settings = Object.assign({ gfx: 'auto', crash: 'tough', camera: 'chase', steer: 'normal', speed: 'full', assist: 'off', animals: 'all', alarms: 'on' }, store.get('bcr-settings-v1', {}));
+for (const [k, id] of [['gfx', 'gfxSel'], ['crash', 'crashSel'], ['camera', 'camSel'], ['steer', 'steerSel'], ['speed', 'speedSel'], ['assist', 'assistSel'], ['animals', 'animalSel'], ['alarms', 'alarmSel']]) {
   const el = $(id);
   el.value = settings[k];
   el.addEventListener('change', () => { settings[k] = el.value; store.set('bcr-settings-v1', settings); if (k === 'camera') { cam.snap = true; cam.yaw = 0; updateCamLabel(); } if (k === 'gfx') applyGfx(); });
@@ -2866,6 +2894,7 @@ function modeUpdate(dt) {
 }
 function arrowTarget() {
   if (car.crashT > 0) return null;
+  if (emg.cur) return emg.cur.stage === 'return' ? [BASE.x, BASE.z] : [emg.cur.x, emg.cur.z];
   if (gemTarget === 'home') return HOME_SPOT;
   if (gemTarget) { const [h] = nearestHouse(gemTarget); if (h) return doorSpot(h); }
   if (game.mode === 'racing') { if (race.state !== 'racing') return null; const g = gates[race.next]; return [g.x, g.z]; }
@@ -2912,6 +2941,7 @@ function drawModeMap() {
   if (game.mode === 'treasure') for (const c of chests) if (c.found) ring(c.x, c.z, 6, '#ffd75e', '#3a2a08');
   for (const h of houses) if (h.ready) ring(h.x, h.z, gemTarget === h.kind ? 9 : 6, KINDS[h.kind].css, '#111');
   if (gemTarget === 'home') ring(HOME_SPOT[0], HOME_SPOT[1], 9, '#f2a33a', '#111');
+  if (emg.cur) { if (emg.cur.stage === 'return') ring(BASE.x, BASE.z, 10, '#ffffff', '#d8342b'); else ring(emg.cur.x, emg.cur.z, 10, simTime % 0.6 < 0.3 ? '#ff2a1a' : '#ffd0c8', '#3a0a06'); }
   for (const an of animals) if (an.kind === 'bear' && an.g.visible) ring(an.x, an.z, 5, an.state === 'charge' ? '#ff5a3d' : '#7a4a2a', '#1a0f08');
 }
 
@@ -3036,12 +3066,17 @@ function padDialog(dlg, edge) {
 // until then, or if they can't be fetched, the built-in block animals are used.
 const MODELS = {};
 const MODEL_FIT = { deer: 0.82, stag: 0.9, fox: 0.62, shiba: 0.42 }; // scale to the game's size
+// Realistic vehicles (CC0, tevy.dev, picked by Johnny): which file dresses which vehicle, and how big
+const VEHICLE_MODELS = {
+  atv: { file: 'quad-bike', scale: 0.95 }, bike: { file: 'dirt-bike', scale: 0.95 }, buggy: { file: 'dune-buggy', scale: 0.85, rideOld: true },
+  truck: { file: 'offroad-4x4', scale: 1.0, rideOld: true }, plane: { file: 'light-aircraft', scale: 0.75 }, heli: { file: 'utility-helicopter', scale: 0.55 }
+};
 function loadScript(src) { return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = rej; document.head.appendChild(el); }); }
 const modelsLoaded = (async () => {
   try {
     await loadScript('lib/GLTFLoader.js'); await loadScript('lib/SkeletonUtils.js');
     const ld = new THREE.GLTFLoader();
-    await Promise.all(Object.keys(MODEL_FIT).map(async n => {
+    await Promise.all([...Object.keys(MODEL_FIT), ...Object.values(VEHICLE_MODELS).map(v => v.file)].map(async n => {
       try {
         // Each model is a .glb file packed as text inside a small script, so any web host can serve it
         await loadScript(`models/${n}.js`);
@@ -3050,12 +3085,57 @@ const modelsLoaded = (async () => {
         delete window.BCR_MODELS[n];
         const g = await new Promise((res, rej) => ld.parse(buf.buffer, '', res, rej));
         // The game draws colours as written, so undo the loader's colour conversion
-        g.scene.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.color.convertLinearToSRGB(); o.material.roughness = 0.9; o.material.metalness = 0; o.frustumCulled = false; } });
+        if (MODEL_FIT[n]) g.scene.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.color.convertLinearToSRGB(); o.material.roughness = 0.9; o.material.metalness = 0; o.frustumCulled = false; } });
+        else g.scene.traverse(o => {
+          if (!o.isMesh) return;
+          for (const m of [].concat(o.material)) {
+            for (const t of [m.map, m.emissiveMap]) if (t) { t.encoding = THREE.LinearEncoding; t.needsUpdate = true; }
+            m.color.convertLinearToSRGB(); if (m.emissive) m.emissive.convertLinearToSRGB();
+            if (m.transmission) { m.transmission = 0; m.transparent = true; m.opacity = 0.45; } // glass without the costly extra pass
+            m.metalness = Math.min(m.metalness, 0.4); // no reflections to show, so full metal would look black
+          }
+        });
         MODELS[n] = g;
       } catch (e) { /* this one keeps its built-in shape */ }
     }));
   } catch (e) { /* keep the built-in shapes */ }
 })();
+// Swap a built-in vehicle's shapes for its downloaded model, keeping the rider. The model's wheels spin and steer,
+// and propellers and rotors turn. Vehicles built before the models arrive are dressed when they do.
+const toDress = [];
+const AX = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+function dressVehicle(v, type) {
+  const spec = VEHICLE_MODELS[type], src = spec && MODELS[spec.file];
+  if (!src) { if (spec && !v.tevy) toDress.push([v, type]); return; }
+  if (v.tevy) return;
+  const keep = new Set(); for (const o of v.body.userData.rider || []) o.traverse(c => keep.add(c));
+  const old = []; v.root.traverse(o => { if (o.isMesh && !keep.has(o)) old.push(o); });
+  for (const o of old) o.visible = false; // kept for the Ride view of vehicles whose cockpit we built ourselves
+  const m = src.scene.clone(true); m.scale.setScalar(spec.scale);
+  m.updateMatrixWorld(true);
+  const bb = new THREE.Box3().setFromObject(m);
+  m.position.set(-(bb.min.x + bb.max.x) / 2, -bb.min.y, -(bb.min.z + bb.max.z) / 2);
+  v.body.add(m); shade(m); m.updateMatrixWorld(true);
+  const t = { wheels: [], steer: [], spins: [], sw: null, old, root: m };
+  m.traverse(o => {
+    const n = o.name, rec = { n: o, q0: o.quaternion.clone() };
+    if (/^wheel_[A-Z]+$/.test(n)) { const b = new THREE.Box3().setFromObject(o); t.wheels.push({ ...rec, r: Math.max(0.15, (b.max.y - b.min.y) / 2) }); }
+    else if (/^steer_F[LR]$/.test(n) || n === 'fork' || n === 'handlebar') t.steer.push(rec);
+    else if (n === 'steering_wheel') t.sw = rec;
+    else if (n === 'propeller') t.spins.push({ ...rec, axis: AX.z, a: 0, k: 1 });
+    else if (n === 'main_rotor') t.spins.push({ ...rec, axis: AX.y, a: 0, k: 1 });
+    else if (n === 'tail_rotor') t.spins.push({ ...rec, axis: AX.x, a: 0, k: 1.6 });
+  });
+  v.tevy = t;
+}
+const _tq = new THREE.Quaternion();
+function poseDressed(t, dt, spin, steer, rev) {
+  for (const w of t.wheels) w.n.quaternion.copy(w.q0).multiply(_tq.setFromAxisAngle(AX.x, spin / w.r));
+  for (const st of t.steer) st.n.quaternion.copy(st.q0).multiply(_tq.setFromAxisAngle(AX.y, -steer * 0.45));
+  if (t.sw) t.sw.n.quaternion.copy(t.sw.q0).multiply(_tq.setFromAxisAngle(AX.z, steer * 2.2));
+  for (const sp of t.spins) { sp.a += dt * rev * sp.k; sp.n.quaternion.copy(sp.q0).multiply(_tq.setFromAxisAngle(sp.axis, sp.a)); }
+}
+modelsLoaded.then(() => { for (const t of Object.keys(VEHICLE_MODELS)) dressVehicle(models[t], t); for (const [v, type] of toDress.splice(0)) dressVehicle(v, type); });
 // A fresh animated copy of a model: { root, play(name, speed) , tick(dt) }
 function spawnModel(name) {
   const src = MODELS[name]; if (!src) return null;
@@ -4341,6 +4421,7 @@ const TURNTABLE = [-11, 2.4], PICK_CAM = [-11, 1.6, 6.9];
   for (const p of parked) {
     const v = buildVehicle(p.type);
     for (const o of v.body.userData.rider || []) o.visible = false;
+    dressVehicle(v, p.type);
     v.root.position.set(p.x, 0, p.z);
     if (p.type === 'bike') { v.root.rotation.z = -0.1; v.root.position.y = 0.03; limb(v.root, V(-0.1, 0.45, -0.1), V(-0.32, 0.02, -0.05), 0.04, 0.04, MAT.metal); }
     S.add(v.root);
@@ -4378,8 +4459,10 @@ const TURNTABLE = [-11, 2.4], PICK_CAM = [-11, 1.6, 6.9];
   ];
   for (const it of lotItems) {
     let obj;
-    if (it.make) { const a = it.make(); obj = a.g; if (a.spin) home.spinners.push(a); }
-    else { const v = buildVehicle(it.type); for (const o of v.body.userData.rider || []) o.visible = false; obj = v.root; }
+    // Aircraft at home use the same build as the flyable ones, so they get the same downloaded models
+    const v = buildVehicle(it.type); for (const o of v.body.userData.rider || []) o.visible = false; obj = v.root;
+    if (v.body.userData.air && v.body.userData.air.spin) home.spinners.push(v.body.userData.air);
+    dressVehicle(v, it.type); if (v.body.userData.air) (home.air = home.air || []).push(v);
     obj.position.set(it.x, 0, it.z); obj.rotation.y = -Math.PI / 2; S.add(shade(obj));
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.97), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
     sign.position.set(it.x - it.hd - 0.4, 1.7, it.z + (it.make ? 3.3 : it.hw + 1.6)); sign.rotation.y = -Math.PI / 2; S.add(sign);
@@ -4606,6 +4689,7 @@ function updateHome(dt) {
   }
   home.signs.forEach((s, k) => { s.rotation.y = Math.sin(now * 0.8 + k) * 0.06; });
   for (const sp of home.spinners) sp.spin.rotation[sp.axis] += dt * (sp.axis === 'y' ? 1.2 : 3);
+  for (const v of home.air || []) if (v.tevy) poseDressed(v.tevy, dt, 0, 0, 2.5);
   home.sky.position.copy(camera.position);
 }
 
@@ -4824,6 +4908,202 @@ try { justUnlocked = !!player && sessionStorage.getItem('bcr-unlocked') === play
 if (justUnlocked) toast(`Hi ${player.name}!`, 2.5); else openLogin(true);
 addEventListener('pagehide', () => saveProg());
 // Ask the browser to keep this device's saves instead of clearing them when space runs low
+// ---------- Emergencies ----------
+// While riding, a red alarm can go off. Race to the emergency, help, and bring people to the rescue base.
+// On the ground you pick them up; in the helicopter you hover while the crew lowers a rescuer on the hoist rope;
+// in a plane or jet you fly low and drop supplies.
+const EMERGENCIES = {
+  ground: [
+    { title: 'Hiker with a twisted ankle', icon: '🥾', pick: 'Helping the hiker onto your seat…', done: 'The hiker is safe at the rescue base' },
+    { title: 'Camper stuck in the mud', icon: '⛺', pick: 'Tow rope on · pulling the camper out…', done: 'The camper is safe at the rescue base' },
+    { title: 'Lost kid in the forest', icon: '🧒', pick: 'Found them! Climbing aboard…', done: 'The kid is back with their family' },
+    { title: 'Mountain biker with a hurt knee', icon: '🚵', pick: 'Strapping the bike on · helping them aboard…', done: 'The biker is safe at the rescue base' }
+  ],
+  hoist: [
+    { title: 'Climber stuck on a cliff', icon: '🧗', cliff: true },
+    { title: 'Skier hurt high on the mountain', icon: '⛷️', cliff: true },
+    { title: 'Kayaker stranded on a rock in the river', icon: '🛶', river: true },
+    { title: 'Hiker fell into a deep gully', icon: '🥾', cliff: true }
+  ],
+  drop: [
+    { title: 'Campers cut off by a rockslide need food', icon: '📦' },
+    { title: 'Forest ranger needs a first-aid kit', icon: '🩹' },
+    { title: 'Firefighters need water pumps', icon: '🚒' }
+  ]
+};
+const emgGroup = new THREE.Group(); scene.add(emgGroup);
+const emg = { next: 70, cur: null, msg: '', doneT: 0 };
+// The rescue base: a helipad with a red cross a short way from home, on open, gentle ground
+const BASE = (() => {
+  let best = null;
+  for (let k = 0; k < 600; k++) {
+    const a = k * 2.399, r = 48 + (k % 40) * 1.5, x = Math.cos(a) * r, z = Math.sin(a) * r;
+    if (!openGround(x, z, 6, 10)) continue;
+    let lo = 1e9, hi = -1e9; for (const [dx, dz] of [[-9, -9], [9, -9], [-9, 9], [9, 9], [0, 0]]) { const h = groundHeight(x + dx, z + dz); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    if (!best || hi - lo < best.flat) best = { x, z, flat: hi - lo };
+    if (hi - lo < 0.6) break;
+  }
+  return best || { x: -50, z: 10 };
+})();
+{
+  const y = groundHeight(BASE.x, BASE.z), c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#5c6066'; g.beginPath(); g.arc(128, 128, 126, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = '#f2f2ee'; g.lineWidth = 10; g.beginPath(); g.arc(128, 128, 110, 0, Math.PI * 2); g.stroke();
+  g.fillStyle = '#d8342b'; g.fillRect(104, 52, 48, 152); g.fillRect(52, 104, 152, 48);
+  const pad = new THREE.Mesh(new THREE.CircleGeometry(9, 40), new THREE.MeshLambertMaterial({ map: new THREE.CanvasTexture(c) }));
+  pad.rotation.x = -Math.PI / 2; pad.position.set(BASE.x, y + 0.12, BASE.z); pad.receiveShadow = true; scene.add(pad);
+  const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex('🏥', '#d8342b'), fog: false })); sign.scale.set(3.2, 3.2, 1); sign.position.set(BASE.x, y + 7, BASE.z); scene.add(sign);
+  BASE.y = y;
+}
+function makeVictim(x, y, z, color) {
+  const g = new THREE.Group(), jacket = std(color, 0.8), pants = std(0x2d3a4a, 0.85), skin = std(0xe0b48c, 0.8);
+  for (const sd of [-1, 1]) box(g, 0.16, 0.8, 0.18, pants, sd * 0.11, 0.4, 0);
+  box(g, 0.44, 0.62, 0.26, jacket, 0, 1.11, 0);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), skin); head.position.y = 1.6; g.add(head);
+  box(g, 0.12, 0.6, 0.12, jacket, -0.3, 1.1, 0, 0, 0, -0.15);
+  const arm = new THREE.Group(); arm.position.set(0.26, 1.38, 0); box(arm, 0.12, 0.6, 0.12, jacket, 0, 0.3, 0); g.add(arm);
+  g.position.set(x, y, z); emgGroup.add(shade(g));
+  return { g, arm };
+}
+const emgBeamMat = new THREE.MeshBasicMaterial({ color: 0xff2a1a, transparent: true, opacity: 0.4, depthWrite: false, fog: false });
+const ropeGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, -1, 0)]);
+const rope = new THREE.Line(ropeGeo, new THREE.LineBasicMaterial({ color: 0x222222 })); rope.visible = false; rope.frustumCulled = false; scene.add(rope);
+function emgSpot(type, def) {
+  const far = (x, z) => Math.hypot(x, z) > 220 && Math.hypot(x - car.x, z - car.z) > 200;
+  if (type === 'ground') { const [x, z] = randomSpot(90, 360, 3); return [x, z, groundHeight(x, z)]; }
+  if (def.river) { for (let k = 0; k < 200; k++) { const z = randIn(-WORLD + 150, WORLD - 300), x = riverX(z); if (far(x, z)) return [x, z, waterLevel(z) + 0.3]; } }
+  if (type === 'hoist') {
+    let best = null;
+    for (let k = 0; k < 500; k++) {
+      const x = randIn(-WORLD + 160, WORLD - 160), z = randIn(-WORLD + 160, WORLD - 160);
+      if (!far(x, z) || Math.hypot(x, z) > 1100) continue;
+      const h = groundHeight(x, z), slope = Math.max(Math.abs(groundHeight(x + 5, z) - groundHeight(x - 5, z)), Math.abs(groundHeight(x, z + 5) - groundHeight(x, z - 5))) / 10;
+      const score = slope * 40 + h * 0.3;
+      if (!best || score > best[3]) best = [x, z, h, score];
+      if (slope > 0.7 && h > 35) break;
+    }
+    return best;
+  }
+  for (let k = 0; k < 200; k++) { const x = randIn(-900, 900), z = randIn(-900, 900); if (far(x, z) && Math.hypot(x, z) < 1000) return [x, z, groundHeight(x, z)]; }
+  return [300, 300, groundHeight(300, 300)];
+}
+const alarmEl = $('alarm'), alarmT = $('alarmT'), alarmS = $('alarmS');
+const fmtDist = d => d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d / 10) * 10} m`;
+function radio(msg) { if (msg === emg.msg) return; emg.msg = msg; alarmS.textContent = msg; if (/^📻/.test(msg)) speak(msg.replace(/^📻\s*/, '')); }
+// Sit just under the points bar (it wraps to two rows on a narrow phone)
+function placeAlarm() {
+  const r = $('gemBar').getBoundingClientRect(), below = r.height && r.bottom > 100;
+  alarmEl.style.top = r.height ? `${Math.round(r.bottom + 6)}px` : '';
+  // Below the map corner there's room to use the whole width
+  if (below) { alarmEl.style.left = ''; alarmEl.style.transform = ''; alarmEl.style.width = 'min(560px, calc(100% - 2 * var(--edge)))'; }
+  else {
+    // Fit between the map on the left and the lap time / sound buttons on the right
+    const L = $('minimap').getBoundingClientRect().right + 8, rs = ['menuBtn', 'soundBtn'].map(id => $(id).getBoundingClientRect()).filter(b => b.width);
+    const R = Math.min(innerWidth - 8, ...rs.map(b => b.left - 8)), w = Math.min(560, R - L);
+    alarmEl.style.width = `${w}px`; alarmEl.style.transform = 'none'; alarmEl.style.left = `${Math.round(L + (R - L - w) / 2)}px`;
+  }
+  if (!alarmEl.hidden) document.body.style.setProperty('--alarmB', `${Math.round(alarmEl.getBoundingClientRect().bottom + 8)}px`);
+}
+addEventListener('resize', () => { if (!alarmEl.hidden) placeAlarm(); });
+function startEmergency() {
+  const air = SPECS[car.type].air, type = car.type === 'heli' ? 'hoist' : air ? 'drop' : 'ground';
+  const list = EMERGENCIES[type], def = list[Math.floor(Math.random() * list.length)];
+  const [x, z, y] = emgSpot(type, def);
+  const v = type === 'drop' ? null : makeVictim(x, y, z, [0xf05a28, 0xe8c21c, 0x3a8fd8, 0xd23a8a][Math.floor(Math.random() * 4)]);
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 120, 8, 1, true), emgBeamMat); beam.position.set(x, y + 60, z); emgGroup.add(beam);
+  emg.cur = { type, def, x, z, y, v, beam, stage: 'go', t: 0, rope: 0 };
+  emg.msg = ''; alarmEl.hidden = false; placeAlarm(); alarmEl.classList.remove('ok'); alarmEl.classList.add('flash');
+  alarmT.textContent = `🚨 EMERGENCY · ${def.icon} ${def.title}`;
+  document.body.classList.add('alarming'); setTimeout(() => { document.body.classList.remove('alarming'); alarmEl.classList.remove('flash'); }, 4000);
+  sfx('siren'); speak(`Emergency! ${def.title}.`);
+}
+function endEmergency(won) {
+  const c = emg.cur; if (!c) return;
+  emgGroup.clear(); rope.visible = false; emg.cur = null;
+  emg.next = simTime + randIn(120, 240);
+  if (won) {
+    const coins = c.type === 'hoist' ? 60 : c.type === 'drop' ? 30 : 40, stars = c.type === 'hoist' ? 2 : 1;
+    prog.coins += coins; prog.stars += stars; ptsWhy = 'rescue'; saveProg(); updateGemBar(true);
+    alarmEl.classList.add('ok'); alarmT.textContent = `✅ Rescue complete!`; emg.msg = ''; radio(`${c.def.done || 'Great flying, everyone is safe'} · +${coins} 🪙 +${stars} ⭐`);
+    sfx('lap'); emg.doneT = 5;
+  } else alarmEl.hidden = true;
+}
+$('alarmSkip').addEventListener('click', e => { e.currentTarget.blur(); if (emg.cur) { endEmergency(false); emg.next = simTime + 180; } else alarmEl.hidden = true; });
+function hoistPoint(out) {
+  const m = models.heli, n = m.tevy && m.tevy.root.getObjectByName('rescue_hoist');
+  if (n) return n.getWorldPosition(out);
+  return out.set(car.x + Math.cos(car.heading) * 1.2, car.y + 1.6, car.z - Math.sin(car.heading) * 1.2);
+}
+const _hp = new THREE.Vector3();
+function emergencyUpdate(dt) {
+  if (emg.doneT > 0 && (emg.doneT -= dt) <= 0 && !emg.cur) alarmEl.hidden = true;
+  if (!alarmEl.hidden && (emg.pt = (emg.pt || 0) - dt) < 0) { emg.pt = 0.5; placeAlarm(); }
+  const c = emg.cur;
+  if (!c) {
+    if (settings.alarms !== 'off' && simTime > emg.next && car.crashT <= 0 && !(game.mode === 'racing' && race.state === 'racing')) startEmergency();
+    return;
+  }
+  const s = SPECS[car.type], speed = Math.hypot(car.vx, car.vz), d = Math.hypot(car.x - c.x, car.z - c.z), dBase = Math.hypot(car.x - BASE.x, car.z - BASE.z);
+  if (c.v && c.stage === 'go') c.v.arm.rotation.z = -0.6 + Math.sin(simTime * 6) * 0.5;
+  if (c.type === 'ground') {
+    if (s.air && c.stage !== 'return') return radio('This one needs a car, quad or bike · switch in the menu');
+    if (c.stage === 'go') {
+      if (d < 9 && speed < 2.5) { c.stage = 'load'; c.t = 0; }
+      else radio(d < 25 ? 'Stop right next to them' : `Race there! · ${fmtDist(d)}`);
+    } else if (c.stage === 'load') {
+      if (speed > 3) { c.stage = 'go'; return; }
+      radio(c.def.pick); c.t += dt;
+      if (c.t > 2.5) { c.stage = 'return'; c.v.g.visible = false; c.beam.visible = false; toast('On board! Take them to the 🏥 rescue base', 2.5); sfx('gate'); }
+    } else {
+      radio(`Bring them to the 🏥 rescue base · ${fmtDist(dBase)}`);
+      if (dBase < 11 && speed < 2.5) endEmergency(true);
+    }
+  } else if (c.type === 'hoist') {
+    const up = car.y - c.y;
+    if (car.type !== 'heli') return radio('This one needs the helicopter 🚁 · pick it in the menu');
+    hoistPoint(_hp);
+    const steady = !car.grounded && d < (c.stage === 'hoist' ? 18 : 13) && speed < (c.stage === 'hoist' ? 6 : 4) && up > 5 && up < 40;
+    if (c.stage === 'go') {
+      if (steady) { c.stage = 'hoist'; c.phase = 'down'; c.rope = 0; c.t = 0; radio('📻 Hoist: Hold it right there. Rescuer going down!'); }
+      else radio(d > 80 ? `Fly there! · ${fmtDist(d)}` : car.grounded ? 'Lift off and hover over them' : up > 40 ? 'Come down lower · hover 10 to 30 metres above them' : up < 5 ? 'Too low! Climb a little' : 'Slow down and hover right over them');
+    } else if (c.stage === 'hoist') {
+      const drop = Math.max(1, _hp.y - c.y - 1.8);
+      rope.visible = true;
+      if (!steady) radio('📻 Crew: Too much movement! Hold her steady!');
+      else if (c.phase === 'down') { c.rope = Math.min(drop, c.rope + dt * 3); radio(c.rope >= drop - 0.1 ? '📻 Rescuer: On the ground!' : `📻 Hoist: Rescuer going down · ${Math.ceil(drop - c.rope)} m to go`); if (c.rope >= drop - 0.1) { c.phase = 'secure'; c.t = 0; } }
+      else if (c.phase === 'secure') { c.t += dt; radio(c.t < 2 ? '📻 Rescuer: Got them. Putting on the harness…' : '📻 Rescuer: Patient secure. Bring us up!'); if (c.t > 4) c.phase = 'up'; }
+      else if (c.phase === 'up') { c.rope = Math.max(0, c.rope - dt * 2.4); radio(c.rope > 0.5 ? `📻 Hoist: Coming up · ${Math.ceil(c.rope)} m` : '📻 Hoist: Both aboard! Door closed.'); if (c.rope <= 0) { c.stage = 'return'; rope.visible = false; c.v.g.visible = false; c.beam.visible = false; toast('Everyone aboard! Fly to the 🏥 rescue base and land', 3); sfx('gate'); } }
+      if (c.stage === 'hoist') {
+        const p = ropeGeo.attributes.position; p.setXYZ(0, _hp.x, _hp.y, _hp.z); p.setXYZ(1, _hp.x, _hp.y - c.rope, _hp.z); p.needsUpdate = true;
+        if (!c.rescuer) c.rescuer = makeVictim(_hp.x, _hp.y, _hp.z, 0xff7a1a);
+        c.rescuer.g.position.set(_hp.x, _hp.y - c.rope - 1.7, _hp.z);
+        if (c.phase === 'up') c.v.g.position.set(_hp.x + 0.5, _hp.y - c.rope - 1.7, _hp.z);
+      }
+    } else {
+      radio(car.grounded ? (dBase < 14 ? '' : `Fly to the 🏥 rescue base · ${fmtDist(dBase)}`) : dBase < 40 ? 'Brake to land on the 🏥 pad' : `📻 Crew: Patient is stable. Fly to the 🏥 rescue base · ${fmtDist(dBase)}`);
+      if (car.grounded && dBase < 14) endEmergency(true);
+    }
+  } else {
+    const up = car.y - c.y;
+    if (!s.air) return radio('This one needs the airplane or jet ✈️ · pick it in the menu');
+    if (c.stage === 'go') {
+      radio(d > 200 ? `Fly there! · ${fmtDist(d)}` : up > 90 ? 'Fly lower · under 90 metres over the red beam' : 'Fly right over the red beam!');
+      if (d < 45 && up < 90 && !car.grounded) {
+        c.stage = 'drop'; c.t = 0; c.crate = new THREE.Group();
+        box(c.crate, 0.9, 0.7, 0.9, std(0x8a6a3a, 0.8), 0, 0, 0);
+        const chute = new THREE.Mesh(new THREE.SphereGeometry(1.6, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), std(0xff6a2a, 0.7, 0, { side: THREE.DoubleSide })); chute.position.y = 2.6; c.crate.add(chute);
+        c.crate.position.set(car.x, car.y - 1, car.z); emgGroup.add(shade(c.crate)); c.cv = [car.vx * 0.3, car.vz * 0.3];
+        radio('📻 Crew: Package away!'); sfx('gate');
+      }
+    } else {
+      const k = c.crate.position, gy = groundHeight(k.x, k.z);
+      if (k.y > gy + 0.35) { k.y -= dt * 9; k.x += c.cv[0] * dt; k.z += c.cv[1] * dt; c.cv[0] *= 0.98; c.cv[1] *= 0.98; radio('📻 Crew: Parachute open… watch it come down'); }
+      else { k.y = gy + 0.35; c.t += dt; radio('📻 Ground: We got it! Thank you!'); if (c.t > 2) endEmergency(true); }
+    }
+  }
+}
+
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* optional */ }
 
 function update(dt) {
@@ -4837,6 +5117,7 @@ function update(dt) {
   simTime += dt;
   trackSafe(dt);
   if (game.mode === 'racing') raceUpdate(px, pz, dt); else modeUpdate(dt);
+  emergencyUpdate(dt);
   const speed = Math.hypot(car.vx, car.vz);
   game.topSpeed = Math.max(game.topSpeed, speed);
   if (!car.grounded && !SPECS[car.type].air) game.air += dt; else { game.airBest = Math.max(game.airBest, game.air); game.air = 0; }
@@ -4913,5 +5194,4 @@ setTimeout(() => $('hints').classList.add('faded'), 15000);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { lastMph = -1; });
 })();
 </script>
-
 </body></html>

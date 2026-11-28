@@ -1074,6 +1074,9 @@ function addCollider(x, z, r, height) {
   if (!colHash.has(k)) colHash.set(k, []);
   colHash.get(k).push(c);
 }
+// Things a vehicle rolls through or over but a person on foot has to walk around (bushes, small rocks)
+const softHash = new Map();
+function addSoft(x, z, r) { const k = hkey(Math.floor(x / CCELL), Math.floor(z / CCELL)); if (!softHash.has(k)) softHash.set(k, []); softHash.get(k).push({ x, z, r }); }
 const boxes = [];
 
 // ---------- Materials ----------
@@ -1367,7 +1370,7 @@ function openGround(x, z, trackGap, riverGap) {
     do { x = (rnd() * 2 - 1) * (HALF - 10); z = (rnd() * 2 - 1) * (HALF - 10); } while (!openGround(x, z, 3, 2) && ++tries < 50);
     const sc = 0.3 + Math.pow(rnd(), 3) * 2.2, gray = 0.42 + rnd() * 0.18;
     place(rocks, k, x, groundHeight(x, z) + sc * 0.15, z, rnd() * 6, sc * 1.2, sc * 0.75, sc, new THREE.Color(gray, gray * 0.98, gray * 0.92).getStyle());
-    if (sc > 0.9) addCollider(x, z, sc * 0.9, sc);
+    if (sc > 0.9) addCollider(x, z, sc * 0.9, sc); else if (sc > 0.45) addSoft(x, z, sc * 0.85);
   }
   // Bushes
   const bushes = instanced(new THREE.IcosahedronGeometry(1, 0), foliageMat, 420);
@@ -1376,6 +1379,7 @@ function openGround(x, z, trackGap, riverGap) {
     do { x = (rnd() * 2 - 1) * (HALF - 10); z = (rnd() * 2 - 1) * (HALF - 10); } while (!openGround(x, z, 2.5, 0) && ++tries < 50);
     const sc = 0.5 + rnd() * 0.8;
     place(bushes, k, x, groundHeight(x, z) + sc * 0.3, z, rnd() * 6, sc * 1.3, sc * 0.8, sc * 1.2, leafGreens[k % 4]);
+    addSoft(x, z, sc * 1.05);
   }
   // Grass tufts
   const tuftGeo = new THREE.ConeGeometry(0.1, 0.65, 3); tuftGeo.translate(0, 0.32, 0);
@@ -1459,7 +1463,7 @@ function makeRider(parent, p) {
   if (p.peak) hide.push(box(parent, 0.22, 0.03, 0.2, helmetMat, 0, p.neck[0] + 0.31, p.neck[1] + 0.2, -0.25));
   // Remembered so the garage can park vehicles empty and the chosen rider's colors can be applied
   parent.userData.rider = parent.children.slice(first);
-  parent.userData.riderMats = { jacket, pants, helmet: helmetMat };
+  parent.userData.riderMats = { jacket, pants, helmet: helmetMat }; parent.userData.riderPose = p;
   return hide;
 }
 
@@ -2560,6 +2564,8 @@ function poseVehicle(dt) {
     if (m.tevy) { const own = ride && VEHICLE_MODELS[car.type].rideOld; m.tevy.root.visible = !own; for (const o of m.tevy.old) o.visible = own && !m.rideHide.includes(o); }
   // In the downloaded 4x4 and buggy the old block driver's arms would sit in front of your eyes, so the Ride view leaves them out
   if (m.tevy && (car.type === 'truck' || car.type === 'buggy')) { const gone = ride || foot.on; for (const o of m.body.userData.rider || []) if (!m.rideHide.includes(o)) o.visible = !gone; }
+  // The realistic rider sits on the vehicle in the outside views; the Ride view keeps the simple arms and bars in front of you
+  if (m.seat) { const show = !ride && !foot.on; m.seat.visible = show; if (!ride) for (const o of m.body.userData.rider) o.visible = false; }
   if (ride) {
     const mph = Math.round(Math.hypot(car.vx, car.vz) * 2.237);
     if (mph !== gaugeShown) { gaugeShown = mph; drawGauge(mph, s.maxSpeed * 2.237); }
@@ -3248,6 +3254,7 @@ function dressVehicle(v, type) {
   if (!src) { if (spec && !v.tevy) toDress.push([v, type]); return; }
   if (v.tevy) return;
   const keep = new Set(); for (const o of v.body.userData.rider || []) o.traverse(c => keep.add(c));
+  if (v.seat) v.seat.traverse(c => keep.add(c));
   const old = []; v.root.traverse(o => { if (o.isMesh && !keep.has(o)) old.push(o); });
   for (const o of old) o.visible = false; // kept for the Ride view of vehicles whose cockpit we built ourselves
   const m = src.scene.clone(true); m.scale.setScalar(spec.scale);
@@ -4397,6 +4404,65 @@ function dressPerson(p, name) {
   p.root.add(real.root); p.real = real;
 }
 modelsLoaded.then(() => home.people.forEach((p, i) => { if (!p.real) dressPerson(p, PEOPLE_MODELS[i]); }));
+// The realistic person, bent to sit on a vehicle: hips on the seat, feet on the pegs, hands on the bars.
+// The models only come standing, so each arm and leg is bent here to reach where the block rider's hands and feet were.
+const _wa = new THREE.Vector3(), _wb = new THREE.Vector3(), _wc = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
+function turnBone(bone, axis, angle, q) {
+  q = q || _q1.setFromAxisAngle(axis, angle);
+  bone.parent.getWorldQuaternion(_q2);
+  bone.quaternion.premultiply(_q2.clone().invert().multiply(q).multiply(_q2));
+  bone.updateMatrixWorld(true);
+}
+function bendLimb(A, B, C, T, pole) {
+  let a = A.getWorldPosition(_wa), b = B.getWorldPosition(_wb), c = C.getWorldPosition(_wc);
+  const la = a.distanceTo(b), lb = b.distanceTo(c), d = clamp(a.distanceTo(T), Math.abs(la - lb) + 0.01, la + lb - 0.005);
+  const u = a.clone().sub(b), w = c.clone().sub(b), axis = u.clone().cross(w);
+  if (axis.length() < 1e-4 * la * lb) axis.copy(c).sub(a).cross(Math.abs(c.x - a.x) > 0.5 * a.distanceTo(c) ? AX.y : AX.x);
+  axis.normalize();
+  turnBone(B, axis, Math.acos(clamp((la * la + lb * lb - d * d) / (2 * la * lb), -1, 1)) - u.angleTo(w));
+  a = A.getWorldPosition(_wa); c = C.getWorldPosition(_wc);
+  const n = T.clone().sub(a).normalize();
+  turnBone(A, null, 0, new THREE.Quaternion().setFromUnitVectors(c.clone().sub(a).normalize(), n));
+  // roll the limb about the shoulder-to-hand line until the elbow (or knee) points at its guide
+  a = A.getWorldPosition(_wa); b = B.getWorldPosition(_wb);
+  const bp = b.clone().sub(a), pp = pole.clone().sub(a);
+  bp.addScaledVector(n, -bp.dot(n)); pp.addScaledVector(n, -pp.dot(n));
+  if (bp.length() > 1e-4 && pp.length() > 1e-4) turnBone(A, n, Math.atan2(bp.clone().cross(pp).dot(n), bp.dot(pp)));
+}
+function seatRider(type) {
+  const m = models[type], body = m.body, p = body.userData.riderPose, src = MODELS[PEOPLE_MODELS[home.idx]];
+  if (!p || !src || m.seatIdx === home.idx) return;
+  if (m.seat) body.remove(m.seat);
+  const g = new THREE.Group(), root = THREE.SkeletonUtils.clone(src.scene), bone = {};
+  g.add(root); g.updateMatrixWorld(true);
+  root.traverse(o => { if (o.isBone) bone[o.name] = o; if (o.isSkinnedMesh) o.frustumCulled = false; });
+  if (!bone.hips || !bone.neck || !bone.thigh_L || !bone.upperarm_L) return;
+  // hips onto the seat, back leaned like the block rider's
+  const lean = Math.atan2(p.neck[1] - p.hip[1], p.neck[0] - p.hip[0]);
+  const h = bone.hips.getWorldPosition(new THREE.Vector3()), nk = bone.neck.getWorldPosition(new THREE.Vector3()).sub(h);
+  turnBone(bone.hips, AX.x, lean - Math.atan2(nk.z, nk.y));
+  bone.hips.getWorldPosition(h);
+  root.position.add(new THREE.Vector3(0, p.hip[0] + 0.06, p.hip[1]).sub(h)); g.updateMatrixWorld(true);
+  turnBone(bone.neck, AX.x, -lean * 0.45); turnBone(bone.head, AX.x, -lean * 0.4);
+  for (const S of ['L', 'R']) {
+    const sd = Math.sign(bone['thigh_' + S].getWorldPosition(_wa).x) || 1;
+    bendLimb(bone['thigh_' + S], bone['calf_' + S], bone['foot_' + S], new THREE.Vector3(sd * p.footX, p.foot[0] + 0.09, p.foot[1] - 0.04), new THREE.Vector3(sd * p.kneeX, p.knee[0] + 0.6, p.knee[1] + 0.6));
+    // boots level on the pegs
+    const toe = bone['toe_' + S].getWorldPosition(new THREE.Vector3()).sub(bone['foot_' + S].getWorldPosition(_wa));
+    turnBone(bone['foot_' + S], AX.x, Math.atan2(toe.y, toe.z) - 0.15);
+    bendLimb(bone['upperarm_' + S], bone['forearm_' + S], bone['hand_' + S], new THREE.Vector3(sd * p.handX, p.hand[0] + 0.03, p.hand[1] - 0.05), new THREE.Vector3(sd * (p.elbowX + 0.5), p.elbow[0] - 0.5, p.elbow[1] - 0.3));
+  }
+  // a helmet, in the rider's colour
+  const hp = bone.head.getWorldPosition(new THREE.Vector3()), up = hp.clone().sub(bone.neck.getWorldPosition(_wa)).normalize();
+  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 12), body.userData.riderMats.helmet);
+  helmet.scale.set(1, 1.08, 1.14); helmet.position.copy(hp).addScaledVector(up, 0.1).add(new THREE.Vector3(0, 0, 0.015)); g.add(helmet); g.updateMatrixWorld(true);
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.075, 0.06), MAT.glass); visor.position.copy(helmet.position).add(new THREE.Vector3(0, 0.0, 0.15)); g.add(visor);
+  g.updateMatrixWorld(true); bone.head.attach(helmet); bone.head.attach(visor);
+  shade(g); body.add(g);
+  m.seat = g; m.seatIdx = home.idx;
+}
+function seatRiders() { for (const t of Object.keys(models)) seatRider(t); }
+modelsLoaded.then(seatRiders);
 function animatePerson(p, dt, speed, wave) {
   if (p.real) {
     const v = Math.abs(speed);
@@ -4730,6 +4796,7 @@ function applyOutfit() {
     if (m.pants) m.pants.color.set(r.pants);
     if (m.helmet) m.helmet.color.set(r.helmet);
   }
+  seatRiders();
 }
 function homeAction() {
   if (phase !== 'walk' || !home.near) return;
@@ -5363,8 +5430,13 @@ function footBlocked(x, z) {
   if (Math.max(Math.abs(x), Math.abs(z)) > WORLD - 40) return true;
   const g = groundHeight(x, z);
   if (Math.abs(x - riverX(z)) < RIVER_W + 2 && waterLevel(z) - g > 0.7) return true; // too deep to wade
-  const arr = colHash.get(hkey(Math.floor(x / CCELL), Math.floor(z / CCELL)));
-  if (arr) for (const c of arr) if (g < c.top && Math.hypot(x - c.x, z - c.z) < c.r + 0.3) return true;
+  // Trees, rocks, posts and bushes in this map square and the ones around it. Tall things are trees: stay out from under the branches
+  const cx = Math.floor(x / CCELL), cz = Math.floor(z / CCELL);
+  for (let ix = -1; ix <= 1; ix++) for (let iz = -1; iz <= 1; iz++) {
+    const k = hkey(cx + ix, cz + iz), arr = colHash.get(k), soft = softHash.get(k);
+    if (arr) for (const c of arr) if (g < c.top && Math.hypot(x - c.x, z - c.z) < c.r + (c.top - g > 6 && c.r < 0.9 ? 0.75 : 0.35)) return true;
+    if (soft) for (const c of soft) if (Math.hypot(x - c.x, z - c.z) < c.r + 0.25) return true;
+  }
   for (const b of boxes) if (Math.abs(x - b.x) < b.hw + 0.3 && Math.abs(z - b.z) < b.hd + 0.3) return true;
   // not through the parked vehicle
   const s = SPECS[car.type], dx = x - car.x, dz = z - car.z, f = dx * Math.sin(car.heading) + dz * Math.cos(car.heading), r = dx * Math.cos(car.heading) - dz * Math.sin(car.heading);

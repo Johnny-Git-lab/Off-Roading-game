@@ -865,6 +865,9 @@ const mudSpots = muds.map(i => ({ x: T[i].x, z: T[i].z, r: 6.5 }));
 // Airstrip beside home: a flat strip the aircraft start on (t = metres along it, w = metres off its centre line)
 const RUNWAY = { x: 18, z: -14, len: 160, hw: 8, dx: Math.sin(0.2), dz: Math.cos(0.2), heading: 0.2 };
 RUNWAY.h = preHeight(RUNWAY.x, RUNWAY.z);
+// Paved apron along the left side of the strip (t from t0 to t1, w from w0 to w1)
+const APRON = { t0: 34, t1: 112, w0: -44, w1: -9 };
+const rwPoint = (t, w) => [RUNWAY.x + RUNWAY.dx * t - RUNWAY.dz * w, RUNWAY.z + RUNWAY.dz * t + RUNWAY.dx * w];
 const runwayAt = (x, z) => { const ox = x - RUNWAY.x, oz = z - RUNWAY.z; return [ox * RUNWAY.dx + oz * RUNWAY.dz, -ox * RUNWAY.dz + oz * RUNWAY.dx]; };
 // ---------- Heightmap ----------
 function finalHeight(x, z) {
@@ -872,6 +875,9 @@ function finalHeight(x, z) {
   {
     const [t, w] = runwayAt(x, z), out = Math.max(-t - 6, t - RUNWAY.len - 6, Math.abs(w) - RUNWAY.hw - 3, 0);
     if (out < 26) h = lerp(RUNWAY.h, h, smooth(0, 26, out));
+    // The apron beside the strip with the hangar, tower and fuel stop
+    const oa = Math.max(APRON.t0 - t, t - APRON.t1, APRON.w0 - w, w - APRON.w1, 0);
+    if (oa < 16) h = lerp(RUNWAY.h, h, smooth(0, 16, oa));
   }
   const q = trackQuery(x, z);
   let blend = 0;
@@ -1123,6 +1129,47 @@ function addBuilding(x, z, w, d, h, wallColor, roofColor, roofH, opts = {}) {
   const sock = new THREE.Mesh(new THREE.ConeGeometry(0.45, 2, 10, 1, true), std(0xf2702a, 0.7, 0, { side: THREE.DoubleSide })); sock.rotation.z = Math.PI / 2; sock.position.set(1, 4.8, 0); ws.add(sock);
   ws.position.set(ex, RUNWAY.h, ez); scene.add(shade(ws));
 }
+{ // Airport stations beside the strip: an apron, a hangar you can taxi into, a control tower and a fuel stop
+  const asphalt = std(0x55585c, 0.95), rot = RUNWAY.heading, y0 = RUNWAY.h;
+  const place = (o, t, w, extraRot = 0) => { const [x, z] = rwPoint(t, w); o.position.set(x, y0, z); o.rotation.y = rot + extraRot; scene.add(shade(o)); return [x, z]; };
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(APRON.w1 - APRON.w0, APRON.t1 - APRON.t0), new THREE.MeshStandardMaterial({ color: 0x5a5d61, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+  apron.rotation.set(-Math.PI / 2, rot, 0, 'YXZ'); apron.receiveShadow = true;
+  { const [x, z] = rwPoint((APRON.t0 + APRON.t1) / 2, (APRON.w0 + APRON.w1) / 2); apron.position.set(x, y0 + 0.05, z); scene.add(apron); }
+  // Yellow taxi lines from each station onto the runway
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0xf2c53d, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  for (const t of [46, 70, 96]) { const ln = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 30), lineMat); ln.rotation.set(-Math.PI / 2, rot + Math.PI / 2, 0, 'YXZ'); const [x, z] = rwPoint(t, -24); ln.position.set(x, y0 + 0.12, z); scene.add(ln); }
+  const signTex = (text, bg) => { const c = document.createElement('canvas'); c.width = 512; c.height = 128; const g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 512, 128); g.fillStyle = '#fff'; g.font = 'bold 64px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 256, 68); return new THREE.CanvasTexture(c); };
+  const sign = (text, bg, w, h) => new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: signTex(text, bg) }));
+  // Hangar: an arched roof, open toward the runway, big enough to taxi a plane inside
+  { const g = new THREE.Group(), steel = std(0x9aa3ab, 0.5, 0.5, { side: THREE.DoubleSide }), R = 9, L = 20;
+    const arch = new THREE.Mesh(new THREE.CylinderGeometry(R, R, L, 24, 1, true, 0, Math.PI), steel); arch.rotation.z = Math.PI / 2; g.add(arch);
+    const back = new THREE.Mesh(new THREE.CircleGeometry(R, 24, 0, Math.PI), steel); back.position.set(-L / 2, 0, 0); back.rotation.y = Math.PI / 2; g.add(back);
+    const sg = sign('HANGAR', '#2c5a86', 8, 2); sg.position.set(L / 2 + 0.05, R - 1.6, 0); sg.rotation.y = Math.PI / 2; g.add(sg);
+    // g's +x faces the runway once placed
+    place(g, 96, -34, Math.PI);
+    for (let k = -L / 2; k <= L / 2; k += 3) for (const sd of [-1, 1]) { const [x, z] = rwPoint(96 + sd * (R - 0.4), -34 + k); addCollider(x, z, 0.9, 7); }
+    for (let k = -R + 1; k <= R - 1; k += 2.5) { const [x, z] = rwPoint(96 + k, -34 - L / 2); addCollider(x, z, 0.9, 7); }
+  }
+  // Control tower
+  { const g = new THREE.Group(), conc = std(0xd8d4ca, 0.85), glass = std(0x2b3e52, 0.15, 0.4);
+    cyl(g, 1.6, 2, 12, 16, conc, 0, 6, 0); cyl(g, 3.2, 2.4, 0.6, 16, conc, 0, 12.2, 0);
+    cyl(g, 3, 3, 2.6, 8, glass, 0, 13.8, 0); cyl(g, 3.4, 3.4, 0.4, 8, std(0xc62f22, 0.6), 0, 15.3, 0);
+    cyl(g, 0.06, 0.06, 2.5, 6, MAT.metal, 0, 16.7, 0);
+    const bc = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff3020 })); bc.position.y = 18; g.add(bc);
+    const sg = sign('TOWER', '#c62f22', 4, 1); sg.position.set(2.05, 9, 0); sg.rotation.y = Math.PI / 2; g.add(sg);
+    const [x, z] = place(g, 70, -36, Math.PI); addCollider(x, z, 2.4, 18);
+  }
+  // Fuel stop: a canopy with pumps, sells fuel for coins when you stop under it
+  { const g = new THREE.Group(), post = std(0xe8e4da, 0.6), red = std(0xc62f22, 0.5);
+    for (const [px, pz] of [[-4, -3.5], [4, -3.5], [-4, 3.5], [4, 3.5]]) { cyl(g, 0.18, 0.18, 5.2, 8, post, px, 2.6, pz); }
+    box(g, 9.6, 0.6, 8.4, red, 0, 5.4, 0); box(g, 9.4, 0.12, 8.2, post, 0, 5.05, 0);
+    for (const pz of [-1.5, 1.5]) { box(g, 0.7, 1.6, 0.5, red, -5.2, 0.8, pz); box(g, 0.5, 0.4, 0.52, std(0x1a1a1a, 0.4), -5.2, 1.3, pz); }
+    const sg = sign('⛽ FUEL', '#c62f22', 6, 1.4); sg.position.set(4.85, 5.4, 0); sg.rotation.y = Math.PI / 2; g.add(sg);
+    const [x, z] = place(g, 46, -26, Math.PI); APRON.fuel = { x, z };
+    for (const [pt, pw] of [[46 - 3.5, -26 + 4], [46 + 3.5, -26 + 4], [46 - 3.5, -26 - 4], [46 + 3.5, -26 - 4]]) { const [cx, cz] = rwPoint(pt, pw); addCollider(cx, cz, 0.35, 5); }
+    for (const pt of [44.5, 47.5]) { const [cx, cz] = rwPoint(pt, -31.2); addCollider(cx, cz, 0.5, 2); }
+  }
+}
 // Home: the same log cabin and red garage you start at stand right behind the start (built with the home yard below)
 const HOME_OFF = [-9, -6];
 boxes.push({ x: -20.1, z: -12.9, hw: 6.1, hd: 5.5 }, { x: 0, z: -13, hw: 5.4, hd: 4.9 });
@@ -1236,7 +1283,7 @@ const obstacleSpots = (fracs, gap) => fracs.map(f => spot(f, i => riverDist(i) >
 const farForests = []; // { x, z, r, meshes } per sector of the wider world
 function openGround(x, z, trackGap, riverGap) {
   if (Math.hypot(x, z) < 34) return false;
-  { const [t, w] = runwayAt(x, z); if (t > -20 && t < RUNWAY.len + 30 && Math.abs(w) < RUNWAY.hw + 14) return false; }
+  { const [t, w] = runwayAt(x, z); if (t > -20 && t < RUNWAY.len + 30 && Math.abs(w) < RUNWAY.hw + 14) return false; if (t > APRON.t0 - 12 && t < APRON.t1 + 12 && w > APRON.w0 - 12 && w < 0) return false; }
   if (Math.abs(x - riverX(z)) < RIVER_W + riverGap) return false;
   if (boxes.some(b => Math.abs(x - b.x) < b.hw + 7 && Math.abs(z - b.z) < b.hd + 7)) return false;
   return trackQuery(x, z).d > TW + trackGap;
@@ -1960,7 +2007,8 @@ function flyPhysics(dt, inp) {
   // The engine takes a moment to rev up, and a plane needs a long run to reach flying speed
   const want = heli ? Math.max(gas, cl > 0 ? 1 : 0) : gas, r0 = car.rev || 0;
   car.rev = clamp(r0 + clamp(want - r0, -0.8 * dt, (car.grounded ? 0.45 : 1.5) * dt), 0, 1);
-  const revving = car.grounded && car.rev < (heli ? 0.85 : 0.6);
+  // Light gas still taxis: the engine only has to reach the power you're asking for
+  const revving = car.grounded && car.rev < (heli ? 0.85 : 0.6) * Math.min(1, want + 0.05);
   if (revving && want > 0 && Math.abs(vf) < 1 && simTime - flyToast > 6) { flyToast = simTime; toast(heli ? 'Rotor spinning up…' : 'Engine revving up… hold the gas', 1.8); }
   let target, vyTarget = 0, stalled = false, glide = false;
   if (heli) {
@@ -2024,9 +2072,14 @@ function flyPhysics(dt, inp) {
     }
   }
   // Nose up when climbing, bank into turns; a helicopter tips forward as it speeds up
-  const nose = car.grounded ? 0 : -clamp(car.vy * 0.05, -0.35, 0.4) + (heli ? clamp(vf / top, 0, 1) * 0.22 : 0);
-  car.pitch += (nose - car.pitch) * Math.min(1, dt * 4);
-  car.roll += ((car.grounded ? 0 : car.steer * (heli ? 0.25 : 0.7)) - car.roll) * Math.min(1, dt * 4);
+  // A helicopter tips its nose down to speed up and lifts it to slow down, holds a gentle nose-down tilt at speed,
+  // and leans into turns more the faster it goes
+  const acc = dt > 0 ? (vf - (car.prevVf ?? vf)) / dt : 0; car.prevVf = vf;
+  car.accS = (car.accS || 0) + (acc - (car.accS || 0)) * Math.min(1, dt * 3);
+  const nose = car.grounded ? 0 : heli ? clamp(clamp(vf / top, -0.3, 1) * 0.16 + car.accS * 0.04 - car.vy * 0.01, -0.32, 0.38) : -clamp(car.vy * 0.05, -0.35, 0.4);
+  car.pitch += (nose - car.pitch) * Math.min(1, dt * (heli ? 2.5 : 4));
+  const bank = car.grounded ? 0 : heli ? car.steer * (0.1 + 0.32 * clamp(Math.abs(vf) / top, 0, 1)) : car.steer * 0.7;
+  car.roll += (bank - car.roll) * Math.min(1, dt * (heli ? 2.5 : 4));
   car.lean = 0; car.surge = 0; car.bounce = 0; car.bounceV = 0;
   car.inWater = car.grounded && Math.abs(car.x - riverX(car.z)) < RIVER_W && waterLevel(car.z) - ground > 0.15;
 }
@@ -2424,8 +2477,9 @@ function poseVehicle(dt) {
   if (m.wheelSpin) m.wheelSpin.rotation.z = car.steer * 2.2;
   const ride = settings.camera === 'hood';
   for (const o of m.rideHide) o.visible = !ride;
-  // The truck and buggy keep their own cockpit for the Ride view; everything else shows the downloaded model
-  if (m.tevy) { const own = ride && VEHICLE_MODELS[car.type].rideOld; m.tevy.root.visible = !own; for (const o of m.tevy.old) o.visible = own; }
+    if (m.tevy) { const own = ride && VEHICLE_MODELS[car.type].rideOld; m.tevy.root.visible = !own; for (const o of m.tevy.old) o.visible = own && !m.rideHide.includes(o); }
+  // In the downloaded 4x4 and buggy the old block driver's arms would sit in front of your eyes, so the Ride view leaves them out
+  if (m.tevy && (car.type === 'truck' || car.type === 'buggy')) { const gone = ride; for (const o of m.body.userData.rider || []) if (!m.rideHide.includes(o)) o.visible = !gone; }
   if (ride) {
     const mph = Math.round(Math.hypot(car.vx, car.vz) * 2.237);
     if (mph !== gaugeShown) { gaugeShown = mph; drawGauge(mph, s.maxSpeed * 2.237); }
@@ -2443,7 +2497,7 @@ function poseVehicle(dt) {
 const camTarget = new THREE.Vector3(), desired = new THREE.Vector3();
 const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
 // Rider's-eye position (x, y, z in the vehicle body) and how far it looks down
-const RIDE = { atv: { eye: [0, 1.62, -0.3], down: 0.3 }, truck: { eye: [0.42, 2.06, -0.24], down: 0.1 }, bike: { eye: [0, 1.74, -0.18], down: 0.32 }, buggy: { eye: [0, 1.48, -0.34], down: 0.1 }, monster: { eye: [0.44, 3.12, -0.27], down: 0.14 }, plane: { eye: [0, 2.2, 0.7], down: 0.06 }, heli: { eye: [0.3, 1.2, 3.0], down: 0.12 }, jet: { eye: [0, 2.3, 1.5], down: 0.06 } };
+const RIDE = { atv: { eye: [0, 1.62, -0.3], down: 0.3 }, truck: { eye: [0.4, 1.45, -0.15], down: 0 }, bike: { eye: [0, 1.74, -0.18], down: 0.32 }, buggy: { eye: [0.19, 1.22, -0.12], down: 0.12 }, monster: { eye: [0.44, 3.12, -0.27], down: 0.14 }, plane: { eye: [0, 2.2, 0.7], down: 0.06 }, heli: { eye: [0.3, 1.2, 3.0], down: 0.12 }, jet: { eye: [0, 2.3, 1.5], down: 0.06 } };
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
 let lookTurn = 0;
 function setLens(fov, near) {
@@ -3065,18 +3119,20 @@ function padDialog(dlg, edge) {
 // Free public-domain (CC0) models by Quaternius sit beside the page in models/. They load after the game starts;
 // until then, or if they can't be fetched, the built-in block animals are used.
 const MODELS = {};
+// Realistic people (tevy, CC0), one per rider in the picker, in the same order as RIDERS
+const PEOPLE_MODELS = ['casual-walker', 'cyclist', 'road-worker', 'hiker', 'dog-walker'];
 const MODEL_FIT = { deer: 0.82, stag: 0.9, fox: 0.62, shiba: 0.42 }; // scale to the game's size
 // Realistic vehicles (CC0, tevy.dev, picked by Johnny): which file dresses which vehicle, and how big
 const VEHICLE_MODELS = {
-  atv: { file: 'quad-bike', scale: 0.95 }, bike: { file: 'dirt-bike', scale: 0.95 }, buggy: { file: 'dune-buggy', scale: 0.85, rideOld: true },
-  truck: { file: 'offroad-4x4', scale: 1.0, rideOld: true }, plane: { file: 'light-aircraft', scale: 0.75 }, heli: { file: 'utility-helicopter', scale: 0.55 }
+  atv: { file: 'quad-bike', scale: 0.95 }, bike: { file: 'dirt-bike', scale: 0.95 }, buggy: { file: 'dune-buggy', scale: 0.85 },
+  truck: { file: 'offroad-4x4', scale: 1.0 }, plane: { file: 'light-aircraft', scale: 0.75 }, heli: { file: 'utility-helicopter', scale: 0.55 }, jet: { file: 'delta-fighter', scale: 0.5 }
 };
 function loadScript(src) { return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = rej; document.head.appendChild(el); }); }
 const modelsLoaded = (async () => {
   try {
     await loadScript('lib/GLTFLoader.js'); await loadScript('lib/SkeletonUtils.js');
     const ld = new THREE.GLTFLoader();
-    await Promise.all([...Object.keys(MODEL_FIT), ...Object.values(VEHICLE_MODELS).map(v => v.file)].map(async n => {
+    await Promise.all([...Object.keys(MODEL_FIT), ...Object.values(VEHICLE_MODELS).map(v => v.file), ...PEOPLE_MODELS].map(async n => {
       try {
         // Each model is a .glb file packed as text inside a small script, so any web host can serve it
         await loadScript(`models/${n}.js`);
@@ -3088,6 +3144,7 @@ const modelsLoaded = (async () => {
         if (MODEL_FIT[n]) g.scene.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.color.convertLinearToSRGB(); o.material.roughness = 0.9; o.material.metalness = 0; o.frustumCulled = false; } });
         else g.scene.traverse(o => {
           if (!o.isMesh) return;
+          if (o.isSkinnedMesh) { o.frustumCulled = false; o.castShadow = true; }
           for (const m of [].concat(o.material)) {
             for (const t of [m.map, m.emissiveMap]) if (t) { t.encoding = THREE.LinearEncoding; t.needsUpdate = true; }
             m.color.convertLinearToSRGB(); if (m.emissive) m.emissive.convertLinearToSRGB();
@@ -4239,7 +4296,32 @@ function makePerson(r) {
   return { root, pelvis, spine, head, legs, arms, phase: 0 };
 }
 // Walk cycle, idle breathing and a wave
+// Swap a block person for a realistic animated one (idle, walk, wave), once the models have loaded
+function spawnPerson(name) {
+  const src = MODELS[name]; if (!src) return null;
+  const root = THREE.SkeletonUtils.clone(src.scene), mixer = new THREE.AnimationMixer(root), acts = {};
+  for (const c of src.animations) acts[c.name] = mixer.clipAction(c);
+  const r = { root, mixer, acts, cur: null, play(n, speed = 1) {
+    const a = acts[n] || acts.idle; if (!a) return; a.timeScale = speed;
+    if (r.cur === a) return;
+    a.reset().play(); if (r.cur) r.cur.crossFadeTo(a, 0.25, false); r.cur = a;
+  } };
+  r.play('idle');
+  return r;
+}
+function dressPerson(p, name) {
+  const real = spawnPerson(name); if (!real) return;
+  for (const c of p.root.children) c.visible = false;
+  p.root.add(real.root); p.real = real;
+}
+modelsLoaded.then(() => home.people.forEach((p, i) => { if (!p.real) dressPerson(p, PEOPLE_MODELS[i]); }));
 function animatePerson(p, dt, speed, wave) {
+  if (p.real) {
+    const v = Math.abs(speed);
+    if (wave > 0) p.real.play('wave'); else if (v > 0.25) p.real.play('walk', clamp(v / 1.3, 0.6, 2.6)); else p.real.play('idle');
+    p.real.mixer.update(dt);
+    return;
+  }
   const amp = Math.min(1, Math.abs(speed) / 2.6), t = performance.now() / 1000;
   p.phase += speed * dt * 2.6;
   p.legs.forEach((l, i) => {
@@ -4489,7 +4571,7 @@ const TURNTABLE = [-11, 2.4], PICK_CAM = [-11, 1.6, 6.9];
     }
   };
   // Everyone in the picker; only the chosen one is shown
-  RIDERS.forEach(r => { const p = makePerson(r); p.root.visible = false; S.add(p.root); home.people.push(p); });
+  RIDERS.forEach((r, i) => { const p = makePerson(r); p.root.visible = false; S.add(p.root); home.people.push(p); dressPerson(p, PEOPLE_MODELS[i]); });
   // The family dog follows you around
   const dog = new THREE.Group(), fur = std(0xb07a3e, 0.9), furDark = std(0x4a3420, 0.9);
   box(dog, 0.28, 0.26, 0.62, fur, 0, 0.42, 0);
@@ -4519,7 +4601,7 @@ function setPhase(p) {
   homeUI.hidden = p !== 'pick';
   walkHint.hidden = p !== 'walk';
   if (p !== 'walk') rideBtn.hidden = true;
-  const flying = SPECS[car.type].air;
+  const flying = !!SPECS[car.type].air; // a missing value would make toggle() flip the class instead of clearing it
   document.body.classList.toggle('flying', p === 'drive' && flying);
   const tags = p === 'drive' ? ['STEER', flying ? 'FLY' : 'GAS', flying ? 'LAND' : 'BRAKE'] : ['TURN', 'WALK', 'BACK'];
   document.querySelector('#steer .tag').textContent = tags[0];
@@ -4956,7 +5038,15 @@ const BASE = (() => {
   const sign = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex('🏥', '#d8342b'), fog: false })); sign.scale.set(3.2, 3.2, 1); sign.position.set(BASE.x, y + 7, BASE.z); scene.add(sign);
   BASE.y = y;
 }
-function makeVictim(x, y, z, color) {
+const emgPeople = [];
+function makeVictim(x, y, z, color, model) {
+  // A realistic animated person when the models have loaded, waving for help
+  const real = model && spawnPerson(model);
+  if (real) {
+    const g = new THREE.Group(); g.add(real.root); g.position.set(x, y, z); g.rotation.y = Math.random() * 6.28; emgGroup.add(g);
+    real.play('wave'); emgPeople.push(real);
+    return { g, arm: new THREE.Object3D(), real };
+  }
   const g = new THREE.Group(), jacket = std(color, 0.8), pants = std(0x2d3a4a, 0.85), skin = std(0xe0b48c, 0.8);
   for (const sd of [-1, 1]) box(g, 0.16, 0.8, 0.18, pants, sd * 0.11, 0.4, 0);
   box(g, 0.44, 0.62, 0.26, jacket, 0, 1.11, 0);
@@ -5010,7 +5100,7 @@ function startEmergency() {
   const air = SPECS[car.type].air, type = car.type === 'heli' ? 'hoist' : air ? 'drop' : 'ground';
   const list = EMERGENCIES[type], def = list[Math.floor(Math.random() * list.length)];
   const [x, z, y] = emgSpot(type, def);
-  const v = type === 'drop' ? null : makeVictim(x, y, z, [0xf05a28, 0xe8c21c, 0x3a8fd8, 0xd23a8a][Math.floor(Math.random() * 4)]);
+  const v = type === 'drop' ? null : makeVictim(x, y, z, [0xf05a28, 0xe8c21c, 0x3a8fd8, 0xd23a8a][Math.floor(Math.random() * 4)], ['hiker', 'cyclist', 'casual-walker', 'dog-walker'][Math.floor(Math.random() * 4)]);
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 120, 8, 1, true), emgBeamMat); beam.position.set(x, y + 60, z); emgGroup.add(beam);
   emg.cur = { type, def, x, z, y, v, beam, stage: 'go', t: 0, rope: 0 };
   emg.msg = ''; alarmEl.hidden = false; placeAlarm(); alarmEl.classList.remove('ok'); alarmEl.classList.add('flash');
@@ -5020,7 +5110,7 @@ function startEmergency() {
 }
 function endEmergency(won) {
   const c = emg.cur; if (!c) return;
-  emgGroup.clear(); rope.visible = false; emg.cur = null;
+  emgGroup.clear(); emgPeople.length = 0; rope.visible = false; emg.cur = null;
   emg.next = simTime + randIn(120, 240);
   if (won) {
     const coins = c.type === 'hoist' ? 60 : c.type === 'drop' ? 30 : 40, stars = c.type === 'hoist' ? 2 : 1;
@@ -5039,6 +5129,7 @@ const _hp = new THREE.Vector3();
 function emergencyUpdate(dt) {
   if (emg.doneT > 0 && (emg.doneT -= dt) <= 0 && !emg.cur) alarmEl.hidden = true;
   if (!alarmEl.hidden && (emg.pt = (emg.pt || 0) - dt) < 0) { emg.pt = 0.5; placeAlarm(); }
+  for (const r of emgPeople) r.mixer.update(dt);
   const c = emg.cur;
   if (!c) {
     if (settings.alarms !== 'off' && simTime > emg.next && car.crashT <= 0 && !(game.mode === 'racing' && race.state === 'racing')) startEmergency();
@@ -5076,9 +5167,9 @@ function emergencyUpdate(dt) {
       else if (c.phase === 'up') { c.rope = Math.max(0, c.rope - dt * 2.4); radio(c.rope > 0.5 ? `📻 Hoist: Coming up · ${Math.ceil(c.rope)} m` : '📻 Hoist: Both aboard! Door closed.'); if (c.rope <= 0) { c.stage = 'return'; rope.visible = false; c.v.g.visible = false; c.beam.visible = false; toast('Everyone aboard! Fly to the 🏥 rescue base and land', 3); sfx('gate'); } }
       if (c.stage === 'hoist') {
         const p = ropeGeo.attributes.position; p.setXYZ(0, _hp.x, _hp.y, _hp.z); p.setXYZ(1, _hp.x, _hp.y - c.rope, _hp.z); p.needsUpdate = true;
-        if (!c.rescuer) c.rescuer = makeVictim(_hp.x, _hp.y, _hp.z, 0xff7a1a);
+        if (!c.rescuer) { c.rescuer = makeVictim(_hp.x, _hp.y, _hp.z, 0xff7a1a, 'road-worker'); if (c.rescuer.real) c.rescuer.real.play('idle'); }
         c.rescuer.g.position.set(_hp.x, _hp.y - c.rope - 1.7, _hp.z);
-        if (c.phase === 'up') c.v.g.position.set(_hp.x + 0.5, _hp.y - c.rope - 1.7, _hp.z);
+        if (c.phase === 'up') { c.v.g.position.set(_hp.x + 0.5, _hp.y - c.rope - 1.7, _hp.z); if (c.v.real) c.v.real.play('idle'); }
       }
     } else {
       radio(car.grounded ? (dBase < 14 ? '' : `Fly to the 🏥 rescue base · ${fmtDist(dBase)}`) : dBase < 40 ? 'Brake to land on the 🏥 pad' : `📻 Crew: Patient is stable. Fly to the 🏥 rescue base · ${fmtDist(dBase)}`);
@@ -5104,6 +5195,41 @@ function emergencyUpdate(dt) {
   }
 }
 
+// ---------- Sky rings and the fuel stop ----------
+// A glowing ring floats high over every gem house. Fly an aircraft through it for 2 points of that house's kind.
+const RING_UP = 30, RING_R = 7;
+const rings = houses.map(h => {
+  const mat = new THREE.MeshBasicMaterial({ color: KINDS[h.kind].color, transparent: true, opacity: 0.85, fog: false });
+  const m = new THREE.Mesh(new THREE.TorusGeometry(RING_R, 0.55, 10, 40), mat);
+  m.position.set(h.x, groundHeight(h.x, h.z) + RING_UP, h.z); scene.add(m);
+  return { h, m, t: 0 };
+});
+let fuelVisit = false;
+function planeExtrasUpdate(dt) {
+  const air = SPECS[car.type].air && !car.grounded;
+  for (const r of rings) {
+    if (r.t > 0) { if ((r.t -= dt) <= 0) r.m.visible = true; continue; }
+    r.m.rotation.y += dt * 0.6;
+    if (air && r.m.position.distanceTo(_rp.set(car.x, car.y + 1, car.z)) < RING_R) {
+      const kind = r.h.kind;
+      if (kind === 'fuel') prog.fuel = Math.min(tankSize(), prog.fuel + 2); else if (kind === 'coin') prog.coins += 2; else if (kind === 'gem') prog.gems += 2; else prog.stars += 2;
+      ptsWhy = 'sky ring'; saveProg(); updateGemBar(true); sfx('coin');
+      toast(`Through the ring! +2 ${KINDS[kind].icon}`, 1.6);
+      r.m.visible = false; r.t = 60;
+    }
+  }
+  // Stop under the fuel stop canopy to fill up: 1 coin buys 2 litres
+  const f = APRON.fuel, d = Math.hypot(car.x - f.x, car.z - f.z);
+  if (d > 10) fuelVisit = false;
+  else if (!fuelVisit && d < 5.5 && Math.hypot(car.vx, car.vz) < 1.5 && car.grounded !== false) {
+    fuelVisit = true;
+    const want = tankSize() - prog.fuel, litres = Math.min(want, prog.coins * 2);
+    if (want < 0.5) toast('⛽ Your tank is already full');
+    else if (litres < 0.5) toast('⛽ Fuel costs 1 🪙 for 2 litres · you need some coins');
+    else { const cost = Math.ceil(litres / 2); prog.coins -= cost; prog.fuel += litres; ptsWhy = 'fuel stop'; saveProg(); updateGemBar(true); sfx('gate'); toast(`⛽ Filled up ${Math.round(litres)} L for ${cost} 🪙`, 2.2); }
+  }
+}
+const _rp = new THREE.Vector3();
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* optional */ }
 
 function update(dt) {
@@ -5118,6 +5244,7 @@ function update(dt) {
   trackSafe(dt);
   if (game.mode === 'racing') raceUpdate(px, pz, dt); else modeUpdate(dt);
   emergencyUpdate(dt);
+  planeExtrasUpdate(dt);
   const speed = Math.hypot(car.vx, car.vz);
   game.topSpeed = Math.max(game.topSpeed, speed);
   if (!car.grounded && !SPECS[car.type].air) game.air += dt; else { game.airBest = Math.max(game.airBest, game.air); game.air = 0; }

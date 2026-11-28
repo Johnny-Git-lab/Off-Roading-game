@@ -37,13 +37,17 @@ At home, the ⚙️ button at the top right opens Settings, the Parent corner, t
 
 ## 3D models
 
-The deer, stags, foxes and the dog are free public-domain (CC0) models by [Quaternius](https://quaternius.com), stored in `models/` (each .glb file is packed as text inside a small script so any web host can serve it). The quad, dirt bike, dune buggy, 4x4, light aircraft and helicopter are free public-domain (CC0) models from [tevy](https://tevy.dev), converted to plain glTF textures so three.js r128 can read them. They load after the game starts; if they can't be fetched the game falls back to its built-in block animals. `lib/` holds the three.js r128 glTF loader (MIT license). The world is about 2.8 km across: the detailed home valley with the trail sits in the middle, surrounded by hills, pine forests and snowy mountains on a coarser grid. The river runs downhill the whole way and leaves through a canyon in the mountains.
+The deer, stags, foxes and the dog are free public-domain (CC0) models by [Quaternius](https://quaternius.com), stored in `models/` (each .glb file is packed as text inside a small script so any web host can serve it). The quad, dirt bike, dune buggy, 4x4, light aircraft and helicopter are free public-domain (CC0) models from [tevy](https://tevy.dev), converted to plain glTF textures so three.js r128 can read them. The five riders, the rescue victims and the fighter jet are tevy models too. They load after the game starts; if they can't be fetched the game falls back to its built-in block animals. `lib/` holds the three.js r128 glTF loader (MIT license). The world is about 2.8 km across: the detailed home valley with the trail sits in the middle, surrounded by hills, pine forests and snowy mountains on a coarser grid. The river runs downhill the whole way and leaves through a canyon in the mountains.
 
 ## Emergencies
 
 While you ride, a red alarm can go off. Race to the red beam. On the ground, stop next to the person and bring them to the 🏥 rescue base near home. In the helicopter, hover 10 to 30 m over them while the crew lowers a rescuer on the hoist rope (radio messages tell you what's happening), then land on the 🏥 pad. In the plane or jet, fly low over the beam to drop supplies by parachute. Rescues pay coins and stars. Alarms can be turned off in Settings.
 
 Planes and the helicopter only taxi when you press the gas. They take off only when you press ▲ (or push the right stick up), and planes need to be going fast enough first.
+
+## Airport
+
+Beside the runway there is an apron with a hangar you can taxi into, a control tower and a fuel stop. Stop under the fuel canopy to fill up (1 coin buys 2 litres). A glowing ring floats above every gem house: fly an aircraft through it for 2 points of that house's kind.
 
 ## Play
 

@@ -730,17 +730,22 @@ const riverX = z => 70 + 55 * Math.sin(z / 90) + 25 * Math.sin(z / 41 + 1);
 
 function baseHeight(x, z) {
   let h = fbm(x / 140 + 7.3, z / 140 - 2.1) * 26 + fbm(x / 45 + 100, z / 45) * 5 + fbm(x / 12, z / 12 + 50) * 0.6;
-  h += smooth(290, 395, Math.max(Math.abs(x), Math.abs(z))) * 38;
+  // Mountains ring the valley, with a gap where the river leaves it
+  h += smooth(290, 395, Math.max(Math.abs(x), Math.abs(z))) * 38 * (1 - smooth(200, 300, z) * smooth(120, 45, Math.abs(x - riverX(z))));
   return h;
 }
 const CENTER_H = baseHeight(0, 0);
+// The river only ever runs downhill (toward +z): its bed follows the land but never climbs again
+const RIVER_BED = (() => { const n = SIZE / 2 + 1, a = new Float32Array(n); let b = Infinity; for (let i = 0; i < n; i++) { const z = -HALF + i * 2; b = Math.min(b - 0.012, baseHeight(riverX(z), z)); a[i] = b; } return a; })();
+const riverBed = z => { const f = Math.max(0, Math.min(RIVER_BED.length - 1, (z + HALF) / 2)), i = Math.min(RIVER_BED.length - 2, Math.floor(f)); return RIVER_BED[i] + (RIVER_BED[i + 1] - RIVER_BED[i]) * (f - i); };
 function preHeight(x, z) {
   let h = baseHeight(x, z);
   h = lerp(h, CENTER_H, smooth(45, 18, Math.hypot(x, z)));
-  const cx = riverX(z), d = Math.abs(x - cx);
-  return lerp(h, baseHeight(cx, z), smooth(RIVER_W * 2.6, RIVER_W * 0.9, d));
+  // Where the river has to cut through higher ground, the valley around it opens wider so the banks stay gentle
+  const cx = riverX(z), d = Math.abs(x - cx), bed = riverBed(z), cut = Math.max(0, baseHeight(cx, z) - bed);
+  return lerp(h, bed, smooth(RIVER_W * 2.6 + cut * 3, RIVER_W * 0.9, d));
 }
-const waterLevel = z => baseHeight(riverX(z), z) - 1.0;
+const waterLevel = z => riverBed(z) - 1.0;
 
 // ---------- Trail loop ----------
 const TRACK_CTRL = [[-30, -80], [-30, 0], [-25, 80], [5, 150], [70, 195], [150, 215], [235, 175], [270, 90], [250, 0], [195, -60],
@@ -2956,8 +2961,39 @@ function padDialog(dlg, edge) {
 }
 
 // ---------- Animals ----------
+// ---------- Downloaded 3D models ----------
+// Free public-domain (CC0) models by Quaternius sit beside the page in models/. They load after the game starts;
+// until then, or if they can't be fetched, the built-in block animals are used.
+const MODELS = {};
+const MODEL_FIT = { deer: 0.82, stag: 0.9, fox: 0.62, shiba: 0.42 }; // scale to the game's size
+function loadScript(src) { return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = rej; document.head.appendChild(el); }); }
+const modelsLoaded = (async () => {
+  try {
+    await loadScript('lib/GLTFLoader.js'); await loadScript('lib/SkeletonUtils.js');
+    const ld = new THREE.GLTFLoader();
+    await Promise.all(Object.keys(MODEL_FIT).map(n => new Promise(res => ld.load(`models/${n}.glb`, g => {
+      // The game draws colours as written, so undo the loader's colour conversion
+      g.scene.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.color.convertLinearToSRGB(); o.material.roughness = 0.9; o.material.metalness = 0; o.frustumCulled = false; } });
+      MODELS[n] = g; res();
+    }, undefined, () => res()))));
+  } catch (e) { /* keep the built-in shapes */ }
+})();
+// A fresh animated copy of a model: { root, play(name, speed) , tick(dt) }
+function spawnModel(name) {
+  const src = MODELS[name]; if (!src) return null;
+  const root = THREE.SkeletonUtils.clone(src.scene); root.scale.setScalar(MODEL_FIT[name]); shade(root);
+  const mixer = new THREE.AnimationMixer(root), acts = {};
+  for (const c of src.animations) acts[c.name] = mixer.clipAction(c);
+  let cur = null;
+  return { root, tick: dt => mixer.update(dt), play(n, speed = 1) {
+    const a = acts[n]; if (!a) return; a.timeScale = speed;
+    if (cur === a) return;
+    a.reset().play(); if (cur) cur.crossFadeTo(a, 0.3, false); cur = a;
+  } };
+}
 const animals = [];
 const ANIMAL = {
+  fox: { walk: 1.2, run: 8.5, turn: 4, r: 0.5 },
   deer: { walk: 1.4, run: 10, turn: 2.2, r: 0.9 },
   rabbit: { walk: 0, run: 6.5, turn: 5, r: 0.4 },
   bear: { walk: 1.1, run: 10.5, turn: 2.6, r: 1.4 }
@@ -2972,7 +3008,8 @@ function legSet(g, mat, xs, zs, h, w, y) {
 }
 function makeAnimal(kind, x, z) {
   const g = new THREE.Group(); let legs = [];
-  if (kind === 'deer') {
+  if (kind === 'fox') { /* drawn by its downloaded model */ }
+  else if (kind === 'deer') {
     const fur = std(0x9a6b3e, 0.9), pale = std(0xe8dcc6, 0.9), dark = std(0x2a2018, 0.8);
     box(g, 0.45, 0.5, 1.25, fur, 0, 1.05, 0);
     box(g, 0.2, 0.55, 0.22, fur, 0, 1.45, 0.62, -0.5);
@@ -3008,6 +3045,19 @@ function makeAnimal(kind, x, z) {
   for (let k = 0; k < 22; k++) animals.push(makeAnimal('rabbit', ...spotFor(30)));
   for (let k = 0; k < 4; k++) animals.push(makeAnimal('bear', ...spotFor(140)));
 }
+// Once the models arrive: deer become real deer and stags, and foxes move in
+modelsLoaded.then(() => {
+  let k = 0;
+  for (const an of animals) if (an.kind === 'deer') {
+    const m = spawnModel(k++ % 3 === 0 ? 'stag' : 'deer'); if (!m) continue;
+    for (const c of an.g.children) c.visible = false;
+    an.g.add(m.root); an.model = m; an.rest = 'Idle';
+  }
+  if (MODELS.fox) for (let f = 0; f < 8; f++) {
+    let x = 0, z = 0; for (let t = 0; t < 200; t++) { x = randIn(-340, 340); z = randIn(-340, 340); if (Math.hypot(x, z) > 40 && openGround(x, z, 2, 6)) break; }
+    const an = makeAnimal('fox', x, z), m = spawnModel('fox'); an.g.add(m.root); an.model = m; an.rest = 'Idle'; animals.push(an);
+  }
+});
 let bearToast = 0, hornT = 0;
 function honk() {
   if (simTime - hornT < 0.6) return;
@@ -3054,13 +3104,14 @@ function updateAnimals(dt) {
     } else if (an.state === 'flee') {
       an.target = toCar + Math.PI + Math.sin(an.phase) * 0.4; an.speed = A.run;
       if (an.t <= 0 && dist > 30) an.state = 'wander';
-    } else if (dist < (an.kind === 'deer' ? 26 : 14) && (carSpeed > 2 || dist < 8)) {
+    } else if (dist < (an.kind === 'deer' ? 26 : an.kind === 'fox' ? 20 : 14) && (carSpeed > 2 || dist < 8)) {
       an.state = 'flee'; an.t = 3 + Math.random() * 2;
     }
     if (an.state === 'wander' && an.t <= 0) {
       an.t = 2 + Math.random() * 5;
       an.target = an.heading + randIn(-1.5, 1.5);
       an.speed = Math.random() < 0.45 ? 0 : A.walk || (Math.random() < 0.5 ? 2 : 0);
+      an.rest = Math.random() < 0.6 ? 'Eating' : 'Idle';
     }
     an.heading += wrapAngle(an.target - an.heading) * Math.min(1, dt * A.turn);
     let step = an.speed;
@@ -3076,6 +3127,11 @@ function updateAnimals(dt) {
     an.g.rotation.y = an.heading;
     const swing = an.speed > 0.1 ? Math.sin(an.phase * 2.2) * Math.min(0.9, 0.25 + an.speed * 0.07) : 0;
     an.legs.forEach((l, i) => { l.rotation.x = (i % 2 === (i < 2 ? 0 : 1) ? 1 : -1) * swing; });
+    // Real models walk, gallop and graze; far-away ones hold still to save work
+    if (an.model && dist < 170) {
+      if (an.speed > 3.5) an.model.play('Gallop', 0.7 + an.speed / 14); else if (an.speed > 0.1) an.model.play('Walk', 1); else an.model.play(an.rest, 1);
+      an.model.tick(dt);
+    }
   }
 }
 
@@ -4402,6 +4458,11 @@ function homeCollide() {
     }
   }
 }
+modelsLoaded.then(() => {
+  const m = spawnModel('shiba'); if (!m) return;
+  for (const c of home.dog.root.children) c.visible = false;
+  home.dog.root.add(m.root); home.dog.model = m;
+});
 function updateDog(dt, tx, tz, leaderSpeed) {
   const d = home.dog, dx = tx - d.x, dz = tz - d.z, dist = Math.hypot(dx, dz);
   const want = dist > 1.8 ? Math.min(6, (dist - 1.6) * 3) : 0;
@@ -4412,7 +4473,8 @@ function updateDog(dt, tx, tz, leaderSpeed) {
   const t = performance.now() / 1000;
   d.tail.rotation.y = Math.sin(t * (want > 0 || leaderSpeed > 0.3 ? 16 : 7)) * 0.6;
   d.head.rotation.x = want > 0 ? 0 : Math.sin(t * 1.3) * 0.1;
-  d.root.position.set(d.x, Math.abs(Math.sin(d.phase)) * 0.04, d.z); d.root.rotation.y = d.h;
+  d.root.position.set(d.x, d.model ? 0 : Math.abs(Math.sin(d.phase)) * 0.04, d.z); d.root.rotation.y = d.h;
+  if (d.model) { d.model.play(want > 3.5 ? 'Gallop' : want > 0 ? 'Walk' : 'Idle', want > 3.5 ? 1.1 : 1 + want / 4); d.model.tick(dt); }
 }
 function updateHome(dt) {
   setLens(phase === 'pick' ? 50 : 60, 0.1);

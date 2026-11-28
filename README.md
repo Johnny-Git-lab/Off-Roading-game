@@ -35,6 +35,10 @@ Two gauges show while flying: an artificial horizon (how level the wings and nos
 
 At home, the ⚙️ button at the top right opens Settings, the Parent corner, the player list and "Change rider".
 
+## 3D models
+
+The deer, stags, foxes and the dog are free public-domain (CC0) models by [Quaternius](https://quaternius.com), stored in `models/`. They load after the game starts; if they can't be fetched the game falls back to its built-in block animals. `lib/` holds the three.js r128 glTF loader (MIT license). The river runs downhill the whole way and leaves the valley through a gap in the mountains.
+
 ## Play
 
 Open `index.html` in a browser, or visit the GitHub Pages address for this repository.

@@ -49,6 +49,14 @@ Planes and the helicopter only taxi when you press the gas. They take off only w
 
 Beside the runway there is an apron with a hangar you can taxi into, a control tower and a fuel stop. Stop under the fuel canopy to fill up (1 coin buys 2 litres). A glowing ring floats above every gem house: fly an aircraft through it for 2 points of that house's kind.
 
+## On foot
+
+Stop anywhere (land first in an aircraft) and press GET OUT, the F key, or hold Y on a controller for half a second. Walk with the same steering and gas controls (hold the handbrake button to run), then go back to the vehicle and press GET IN.
+
+## Sound
+
+All engine sounds are made in the browser (no sound files): each vehicle has its own engine voice, the helicopter has a rotor thump and turbine whine, the plane a propeller buzz, and the jet a roar.
+
 ## Play
 
 Open `index.html` in a browser, or visit the GitHub Pages address for this repository.

@@ -205,6 +205,8 @@ body.alarming::after { content: ''; position: fixed; inset: 0; pointer-events: n
   font: 800 12px var(--font-display); letter-spacing: 0.1em;
 }
 .touch .horn { display: block; }
+.horn.exit { display: block; width: 78px; right: calc(var(--edge) + 74px + env(safe-area-inset-right, 0px)); letter-spacing: 0.04em; }
+.horn.exit[hidden] { display: none; }
 .touch .gauge canvas { width: 64px; height: 64px; }
 .touch .gauge #flyGauge { width: 122px; height: 64px; }
 .touch.flying .readout { display: none; }
@@ -717,6 +719,7 @@ body.pad .ride-btn::after { content: " · X"; opacity: 0.6; }
 
 <div class="slider" id="steer" aria-hidden="true"><div class="fill"></div><div class="knob"></div><span class="tag">STEER</span></div>
 <button class="horn glass" id="hornBtn" aria-label="Horn">HORN</button>
+<button class="horn exit glass" id="exitBtn" aria-label="Get out of or into the vehicle" hidden>GET OUT</button>
 <div class="slider" id="pedal" aria-hidden="true"><div class="fill"></div><div class="knob"></div><span class="tag gas">GAS</span><span class="tag brk">BRAKE</span></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -1743,7 +1746,10 @@ function placeStart() {
   if (SPECS[car.type].air) { placeCar(RUNWAY.x + RUNWAY.dx * 10, RUNWAY.z + RUNWAY.dz * 10, RUNWAY.heading); leftHome = false; }
   else placeCar(0, 0, Math.PI * 0.15);
 }
+// On foot: park anywhere, get out, walk around, and climb back in
+const foot = { on: false, x: 0, z: 0, heading: 0, speed: 0, p: null };
 function selectVehicle(type) {
+  if (foot.on) footEnd();
   models[car.type].root.visible = false;
   car.type = type;
   models[type].root.visible = true;
@@ -1772,6 +1778,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyR' && !e.repeat) resetAction();
   if (e.code === 'KeyC' && !e.repeat) cycleCamera();
   if (e.code === 'KeyH' && !e.repeat) honk();
+  if (e.code === 'KeyF' && !e.repeat) toggleFoot();
   if (e.code === 'KeyT' && !e.repeat) useTurbo();
   if (e.code === 'KeyJ' && !e.repeat) useJump();
   if (e.code === 'Escape') { setMenu(false); $('settings').hidden = true; }
@@ -2260,7 +2267,18 @@ function updatePuffs(dt) {
 
 // ---------- Sound (Web Audio, synthesized) ----------
 const audio = { ctx: null, on: store.get('bcr-sound-v1', true), rpm: 0 };
-const ENGINE = { atv: { lo: 34, hi: 118, gears: 5 }, truck: { lo: 25, hi: 78, gears: 4 }, bike: { lo: 54, hi: 190, gears: 6 }, buggy: { lo: 40, hi: 150, gears: 5 }, monster: { lo: 20, hi: 66, gears: 4 }, plane: { lo: 45, hi: 120, gears: 1 }, heli: { lo: 16, hi: 26, gears: 1 }, jet: { lo: 70, hi: 230, gears: 1 } };
+// Each engine: lo/hi firing pitch, gears, how many overtones (bright = buzzy, few = dull thump), how hard each bang
+// pulses, the half-speed burble of a V8, two fixed "body" tones that make an exhaust sound like metal, and its loudness
+const ENGINE = {
+  atv:     { lo: 30, hi: 108, gears: 5, harm: 10, pulse: 0.55, sub: 0.35, f1: 380, f2: 1250, crack: 0.5, vol: 1 },
+  bike:    { lo: 58, hi: 210, gears: 6, harm: 18, pulse: 0.35, sub: 0.15, f1: 700, f2: 2300, crack: 0.35, vol: 0.9 },
+  buggy:   { lo: 44, hi: 150, gears: 5, harm: 14, pulse: 0.45, sub: 0.55, f1: 520, f2: 1700, crack: 0.6, vol: 1 },
+  truck:   { lo: 26, hi: 84, gears: 4, harm: 12, pulse: 0.5, sub: 0.8, f1: 240, f2: 900, crack: 0.45, vol: 1.1 },
+  monster: { lo: 22, hi: 74, gears: 4, harm: 16, pulse: 0.6, sub: 1, f1: 200, f2: 760, crack: 0.8, vol: 1.2, blower: 1 },
+  plane:   { lo: 42, hi: 104, gears: 1, harm: 20, pulse: 0.3, sub: 0.6, f1: 320, f2: 1100, crack: 0.3, vol: 1.1 },
+  heli:    { lo: 60, hi: 96, gears: 1, harm: 6, pulse: 0.2, sub: 0.2, f1: 300, f2: 900, crack: 0, vol: 0.55 },
+  jet:     { lo: 36, hi: 60, gears: 1, harm: 3, pulse: 0.1, sub: 0.6, f1: 160, f2: 500, crack: 0, vol: 0.35 },
+};
 // Ask a paused sound engine to restart; if it still isn't playing a moment later, the next tap builds a new one
 function tryResume() {
   const ctx = audio.ctx;
@@ -2296,7 +2314,10 @@ function initAudio(fresh) {
   const o1 = ctx.createOscillator(); o1.type = 'sawtooth';
   const o2 = ctx.createOscillator(); o2.type = 'square'; const o2g = ctx.createGain(); o2g.gain.value = 0.45;
   const o3 = ctx.createOscillator(); o3.type = 'sine'; const o3g = ctx.createGain(); o3g.gain.value = 0.6;
-  o1.connect(lp); o2.connect(o2g); o2g.connect(lp); lp.connect(pulse); pulse.connect(eng); o3.connect(o3g); o3g.connect(eng); eng.connect(master);
+  // Two fixed resonances stand in for the exhaust pipe and engine block: they stay put while the revs move, like a real engine
+  const form1 = ctx.createBiquadFilter(); form1.type = 'peaking'; form1.Q.value = 2.2; form1.gain.value = 10;
+  const form2 = ctx.createBiquadFilter(); form2.type = 'peaking'; form2.Q.value = 3; form2.gain.value = 7;
+  o1.connect(lp); o2.connect(o2g); o2g.connect(lp); lp.connect(form1); form1.connect(form2); form2.connect(pulse); pulse.connect(eng); o3.connect(o3g); o3g.connect(eng); eng.connect(master);
   const buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = buf.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   const noise = (type, freq, q) => {
@@ -2306,14 +2327,37 @@ function initAudio(fresh) {
     src.connect(f); f.connect(g); g.connect(master); src.start(0, Math.random() * 1.5);
     return { f, g };
   };
-  for (const o of [o1, o2, o3, lfo]) o.start();
-  Object.assign(audio, { ctx, master, eng, lp, o1, o2, o3, lfo, buf, gravel: noise('bandpass', 1400, 0.8), water: noise('lowpass', 900, 0.7), wind: noise('bandpass', 500, 0.6) });
+  // Exhaust crackle: a hiss that is let through once per bang
+  const crack = ctx.createBufferSource(); crack.buffer = buf; crack.loop = true;
+  const crackF = ctx.createBiquadFilter(); crackF.type = 'bandpass'; crackF.frequency.value = 900; crackF.Q.value = 0.7;
+  const crackG = ctx.createGain(); crackG.gain.value = 0;
+  const crackAmt = ctx.createGain(); crackAmt.gain.value = 0; lfo.connect(crackAmt); crackAmt.connect(crackG.gain);
+  crack.connect(crackF); crackF.connect(crackG); crackG.connect(eng); crack.start(0, 0.7);
+  // Aircraft: rotor or propeller "chop" (air noise let through in beats), a turbine whine, and a jet roar
+  const fx = ctx.createGain(); fx.gain.value = 0; fx.connect(master);
+  const N = 10, re = new Float32Array(N + 1), im = new Float32Array(N + 1);
+  for (let k = 1; k <= N; k++) re[k] = 1 / N;
+  const beat = ctx.createOscillator(); beat.setPeriodicWave(ctx.createPeriodicWave(re, im, { disableNormalization: true })); beat.frequency.value = 10;
+  const chopSrc = ctx.createBufferSource(); chopSrc.buffer = buf; chopSrc.loop = true;
+  const chopF = ctx.createBiquadFilter(); chopF.type = 'lowpass'; chopF.frequency.value = 260; chopF.Q.value = 1.2;
+  const chopG = ctx.createGain(); chopG.gain.value = 0;
+  const chopAmt = ctx.createGain(); chopAmt.gain.value = 0; beat.connect(chopAmt); chopAmt.connect(chopG.gain);
+  chopSrc.connect(chopF); chopF.connect(chopG); chopG.connect(fx); chopSrc.start(0, 0.3);
+  const whine = ctx.createOscillator(); whine.type = 'sine'; whine.frequency.value = 1200;
+  const whine2 = ctx.createOscillator(); whine2.type = 'sine'; whine2.frequency.value = 1800;
+  const whineG = ctx.createGain(); whineG.gain.value = 0; whine.connect(whineG); whine2.connect(whineG); whineG.connect(fx);
+  const roarSrc = ctx.createBufferSource(); roarSrc.buffer = buf; roarSrc.loop = true;
+  const roarF = ctx.createBiquadFilter(); roarF.type = 'lowpass'; roarF.frequency.value = 500; roarF.Q.value = 0.5;
+  const roarG = ctx.createGain(); roarG.gain.value = 0;
+  roarSrc.connect(roarF); roarF.connect(roarG); roarG.connect(fx); roarSrc.start(0, 1.1);
+  for (const o of [o1, o2, o3, lfo, beat, whine, whine2]) o.start();
+  Object.assign(audio, { ctx, master, eng, lp, o1, o2, o3, lfo, buf, o2g, o3g, lfoAmt, form1, form2, crackF, crackAmt, fx, beat, chopF, chopG, chopAmt, whine, whine2, whineG, roarF, roarG, wave: null, lope: 0, gravel: noise('bandpass', 1400, 0.8), water: noise('lowpass', 900, 0.7), wind: noise('bandpass', 500, 0.6) });
 }
 function updateAudio(dt, inp) {
   const a = audio;
   if (!a.ctx || !a.on) return;
   // Quiet at home and while any window is open: the engine only runs while riding
-  if (phase !== 'drive' || document.body.classList.contains('modal')) { for (const g of [a.eng, a.gravel.g, a.water.g, a.wind.g]) g.gain.setTargetAtTime(0, a.ctx.currentTime, 0.1); return; }
+  if (phase !== 'drive' || foot.on || document.body.classList.contains('modal')) { for (const g of [a.eng, a.fx, a.gravel.g, a.water.g, a.wind.g]) g.gain.setTargetAtTime(0, a.ctx.currentTime, 0.1); return; }
   const t = a.ctx.currentTime, e = ENGINE[car.type], s = SPECS[car.type];
   const speed = Math.hypot(car.vx, car.vz), f = clamp(speed / s.maxSpeed, 0, 1.05);
   const gp = f * e.gears, gear = Math.min(e.gears - 1, Math.floor(gp)), within = gp - gear;
@@ -2321,12 +2365,48 @@ function updateAudio(dt, inp) {
   if (!car.grounded || car.inMud || car.inWater || (inp.throttle > 0.5 && speed < 6)) target = Math.max(target, inp.throttle * 0.85);
   if (inp.throttle === 0) target *= 0.8;
   if (s.air) target = Math.max(target * 0.5, 0.12 + 0.8 * (car.rev || 0));
-  a.rpm += (target - a.rpm) * Math.min(1, dt * 6);
-  const freq = e.lo + (e.hi - e.lo) * a.rpm;
+  a.rpm += (target - a.rpm) * Math.min(1, dt * (s.air ? 3 : 6));
+  // Fit the sound to this vehicle: its overtones, body tones and burble
+  if (a.wave !== car.type) {
+    a.wave = car.type;
+    const n = e.harm, re = new Float32Array(n + 1), im = new Float32Array(n + 1);
+    for (let k = 1; k <= n; k++) im[k] = (k % 2 ? 1 : 0.75) / Math.pow(k, 0.85);
+    a.o1.setPeriodicWave(a.ctx.createPeriodicWave(re, im));
+    a.form1.frequency.value = e.f1; a.form2.frequency.value = e.f2;
+    a.lfoAmt.gain.value = e.pulse; a.o2g.gain.value = 0.3 + 0.5 * e.sub; a.o3g.gain.value = 0.35 + 0.4 * e.sub;
+    a.crackF.frequency.value = e.f2 * 0.9;
+  }
+  // A real engine never holds perfectly steady: a slow wander at idle, and a lumpy idle for the big V8s
+  a.lope += dt;
+  const idle = clamp(1 - a.rpm * 2.5, 0, 1), wob = 1 + idle * (0.018 * Math.sin(a.lope * 7.3) + 0.012 * Math.sin(a.lope * 3.1) + (e.sub > 0.7 ? 0.035 * Math.sin(a.lope * 11) : 0));
+  const freq = (e.lo + (e.hi - e.lo) * a.rpm) * wob, load = Math.max(inp.throttle, s.air ? car.rev || 0 : 0);
   a.o1.frequency.setTargetAtTime(freq, t, 0.03); a.o2.frequency.setTargetAtTime(freq * 0.5, t, 0.03);
-  a.o3.frequency.setTargetAtTime(freq * 0.5, t, 0.03); a.lfo.frequency.setTargetAtTime(freq * 0.5, t, 0.03);
-  a.lp.frequency.setTargetAtTime(250 + 2200 * (0.35 * a.rpm + 0.65 * inp.throttle), t, 0.05);
-  a.eng.gain.setTargetAtTime(0.09 + 0.16 * inp.throttle + 0.05 * a.rpm, t, 0.05);
+  a.o3.frequency.setTargetAtTime(freq * 0.5, t, 0.03); a.lfo.frequency.setTargetAtTime(freq * (e.sub > 0.7 ? 0.25 : 0.5), t, 0.03);
+  // Open throttle is bright and barking; coasting is muffled
+  a.lp.frequency.setTargetAtTime(220 + 2600 * (0.3 * a.rpm + 0.7 * load), t, 0.05);
+  a.crackAmt.gain.setTargetAtTime(e.crack * (0.08 + 0.3 * load), t, 0.05);
+  a.eng.gain.setTargetAtTime((0.08 + 0.15 * load + 0.05 * a.rpm) * e.vol, t, 0.05);
+  // Aircraft layers
+  const rev = s.air ? car.rev || 0 : 0;
+  let chop = 0, chopHz = 10, chopCut = 260, whine = 0, whineHz = 1200, roar = 0, roarCut = 500;
+  if (car.type === 'heli') {
+    // Two blades: the thump speeds up as the rotor spins up, and beats harder when climbing or pulling speed
+    const work = clamp(0.55 + 0.3 * inp.throttle + 0.25 * Math.abs(car.vy || 0) / 6 + 0.2 * f, 0, 1.2);
+    chopHz = 3 + 10 * Math.min(1, rev * 1.15); chop = 2.6 * rev * work; chopCut = 170 + 260 * work;
+    whineHz = 700 + 2100 * rev; whine = 0.022 * rev; roar = 0.13 * rev; roarCut = 2600;
+  } else if (car.type === 'plane') {
+    // Propeller: the blades beat the air fast enough to buzz
+    chopHz = 30 + 62 * rev; chop = 0.28 * rev + 0.1 * f; chopCut = 420 + 500 * rev;
+  } else if (car.type === 'jet') {
+    // Jet: a roar that opens up with thrust, under a rising turbine whine
+    roar = 0.16 + 0.5 * rev * rev + 0.12 * f; roarCut = 280 + 2400 * rev;
+    whineHz = 1300 + 3300 * rev; whine = 0.008 + 0.014 * rev;
+  } else if (e.blower) { whineHz = freq * 9; whine = 0.01 * inp.throttle * a.rpm; }
+  a.fx.gain.setTargetAtTime(1, t, 0.1);
+  a.beat.frequency.setTargetAtTime(chopHz, t, 0.1); a.chopAmt.gain.setTargetAtTime(chop, t, 0.08); a.chopG.gain.setTargetAtTime(chop * 0.12, t, 0.08);
+  a.chopF.frequency.setTargetAtTime(chopCut, t, 0.1);
+  a.whine.frequency.setTargetAtTime(whineHz, t, 0.08); a.whine2.frequency.setTargetAtTime(whineHz * 1.51, t, 0.08); a.whineG.gain.setTargetAtTime(whine, t, 0.1);
+  a.roarF.frequency.setTargetAtTime(roarCut, t, 0.1); a.roarG.gain.setTargetAtTime(roar, t, 0.1);
   const slide = Math.abs(car.vx * -Math.cos(car.heading) + car.vz * Math.sin(car.heading));
   const grav = car.grounded && !car.inWater ? Math.min(1, speed / 25) * (car.onTrail ? 0.24 : 0.12) + Math.min(1, slide / 8) * 0.2 : 0;
   a.gravel.g.gain.setTargetAtTime(grav, t, 0.06);
@@ -2476,10 +2556,10 @@ function poseVehicle(dt) {
   if (m.tevy) poseDressed(m.tevy, dt, car.wheelSpin, car.steer, prog.fuel > 0 ? 8 + 48 * (car.rev || 0) : 3);
   if (m.wheelSpin) m.wheelSpin.rotation.z = car.steer * 2.2;
   const ride = settings.camera === 'hood';
-  for (const o of m.rideHide) o.visible = !ride;
+  for (const o of m.rideHide) o.visible = !ride && !foot.on;
     if (m.tevy) { const own = ride && VEHICLE_MODELS[car.type].rideOld; m.tevy.root.visible = !own; for (const o of m.tevy.old) o.visible = own && !m.rideHide.includes(o); }
   // In the downloaded 4x4 and buggy the old block driver's arms would sit in front of your eyes, so the Ride view leaves them out
-  if (m.tevy && (car.type === 'truck' || car.type === 'buggy')) { const gone = ride; for (const o of m.body.userData.rider || []) if (!m.rideHide.includes(o)) o.visible = !gone; }
+  if (m.tevy && (car.type === 'truck' || car.type === 'buggy')) { const gone = ride || foot.on; for (const o of m.body.userData.rider || []) if (!m.rideHide.includes(o)) o.visible = !gone; }
   if (ride) {
     const mph = Math.round(Math.hypot(car.vx, car.vz) * 2.237);
     if (mph !== gaugeShown) { gaugeShown = mph; drawGauge(mph, s.maxSpeed * 2.237); }
@@ -3047,7 +3127,9 @@ function pollGamepad() {
     else if (edge(1) || lnow > vp.until) vehPickEl.hidden = true;
     pad.throttle = btn(7).value;
   }
-  if (edge(3)) cycleCamera();
+  // Y: a quick tap changes the camera, holding it for half a second gets out of (or back into) the vehicle
+  if (btn(3).pressed) { pad.yT = (pad.yT || 0) + ldt; if (pad.yT > 0.5 && !pad.yDone) { pad.yDone = true; toggleFoot(); } }
+  else { if (pad.yT > 0 && !pad.yDone) cycleCamera(); pad.yT = 0; pad.yDone = false; }
   if (edge(2)) honk();
   if (edge(4)) resetAction();
   if (edge(8)) cycleGem();
@@ -4594,6 +4676,7 @@ function showRider() {
 }
 function cycleRider(d) { home.idx = (home.idx + d + RIDERS.length) % RIDERS.length; showRider(); sfx('beep', 0); }
 function setPhase(p) {
+  if (foot.on) footEnd();
   phase = p;
   releaseControls();
   document.body.classList.toggle('home', p !== 'drive');
@@ -5232,9 +5315,94 @@ function planeExtrasUpdate(dt) {
 const _rp = new THREE.Vector3();
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* optional */ }
 
+const exitBtn = $('exitBtn');
+function footTags(on) {
+  const air = !!SPECS[car.type].air;
+  document.querySelector('#steer .tag').textContent = on ? 'TURN' : 'STEER';
+  document.querySelector('#pedal .gas').textContent = on ? 'WALK' : air ? 'FLY' : 'GAS';
+  document.querySelector('#pedal .brk').textContent = on ? 'BACK' : air ? 'LAND' : 'BRAKE';
+  document.body.classList.toggle('flying', !on && air && phase === 'drive');
+}
+function getOut() {
+  if (phase !== 'drive' || foot.on || car.crashT > 0 || quiz.open) return;
+  if (SPECS[car.type].air && !car.grounded) { toast('Land first, then you can get out'); return; }
+  if (Math.hypot(car.vx, car.vz) > 1.5) { toast('Stop first, then you can get out'); return; }
+  if (race.state === 'racing' || race.state === 'countdown') { toast('Finish the race first'); return; }
+  car.vx = car.vz = 0;
+  const m = models[car.type], side = SPECS[car.type].width / 2 + 1.1;
+  // Step out on the left, or the right if something is in the way there
+  let x = car.x + Math.cos(car.heading) * side, z = car.z - Math.sin(car.heading) * side;
+  if (footBlocked(x, z)) { x = car.x - Math.cos(car.heading) * side; z = car.z + Math.sin(car.heading) * side; }
+  const real = spawnPerson(PEOPLE_MODELS[home.idx]);
+  let p;
+  if (real) { p = { root: new THREE.Group(), real }; p.root.add(real.root); shade(p.root); } else p = makePerson(RIDERS[home.idx]);
+  scene.add(p.root);
+  Object.assign(foot, { on: true, x, z, heading: car.heading, speed: 0, p });
+  for (const o of m.body.userData.rider || []) o.visible = false;
+  footTags(true); cam.yaw = 0; cam.snap = true;
+  exitBtn.textContent = 'GET IN';
+  toast(document.body.classList.contains('pad') ? 'On foot · left stick walks · go back to your vehicle and hold Y to get in' : 'On foot · walk around · go back to your vehicle and press GET IN', 4);
+  sfx('gate');
+}
+function footEnd() {
+  if (!foot.on) return;
+  foot.on = false;
+  if (foot.p) { scene.remove(foot.p.root); foot.p = null; }
+  for (const o of models[car.type].body.userData.rider || []) o.visible = true;
+  exitBtn.textContent = 'GET OUT';
+  footTags(false); cam.snap = true;
+}
+function toggleFoot() {
+  if (phase !== 'drive') return;
+  if (!foot.on) { getOut(); return; }
+  if (Math.hypot(foot.x - car.x, foot.z - car.z) > SPECS[car.type].length / 2 + 3.5) { toast('Walk closer to your vehicle to get in'); return; }
+  footEnd(); sfx('gate'); toast(`Back in the ${VNAMES[car.type]}`, 1.6);
+}
+exitBtn.addEventListener('click', e => { e.currentTarget.blur(); toggleFoot(); });
+function footBlocked(x, z) {
+  if (Math.max(Math.abs(x), Math.abs(z)) > WORLD - 40) return true;
+  const g = groundHeight(x, z);
+  if (Math.abs(x - riverX(z)) < RIVER_W + 2 && waterLevel(z) - g > 0.7) return true; // too deep to wade
+  const arr = colHash.get(hkey(Math.floor(x / CCELL), Math.floor(z / CCELL)));
+  if (arr) for (const c of arr) if (g < c.top && Math.hypot(x - c.x, z - c.z) < c.r + 0.3) return true;
+  for (const b of boxes) if (Math.abs(x - b.x) < b.hw + 0.3 && Math.abs(z - b.z) < b.hd + 0.3) return true;
+  // not through the parked vehicle
+  const s = SPECS[car.type], dx = x - car.x, dz = z - car.z, f = dx * Math.sin(car.heading) + dz * Math.cos(car.heading), r = dx * Math.cos(car.heading) - dz * Math.sin(car.heading);
+  return Math.abs(f) < s.length / 2 + 0.2 && Math.abs(r) < s.width / 2 + 0.2;
+}
+function footUpdate(dt, inp) {
+  foot.heading -= inp.steer * 2.4 * dt;
+  const target = inp.throttle > 0 ? inp.throttle * (inp.hand ? 6.5 : 3.4) : -inp.brake * 1.6;
+  foot.speed += (target - foot.speed) * Math.min(1, dt * 8);
+  const nx = foot.x + Math.sin(foot.heading) * foot.speed * dt, nz = foot.z + Math.cos(foot.heading) * foot.speed * dt;
+  // Slide along things instead of stopping dead
+  if (!footBlocked(nx, nz)) { foot.x = nx; foot.z = nz; }
+  else if (!footBlocked(nx, foot.z)) foot.x = nx;
+  else if (!footBlocked(foot.x, nz)) foot.z = nz;
+  else foot.speed = 0;
+  const p = foot.p;
+  p.root.position.set(foot.x, groundHeight(foot.x, foot.z), foot.z); p.root.rotation.y = foot.heading;
+  animatePerson(p, dt, foot.speed, 0);
+}
+const _fc = new THREE.Vector3(), _ft = new THREE.Vector3();
+function footCamera(dt) {
+  setLens(62, 0.3); camera.up.set(0, 1, 0);
+  const now = performance.now() / 1000;
+  if (!cam.drag && now - cam.lastDrag > 2.5 && Math.abs(foot.speed) > 0.5) cam.yaw *= Math.exp(-1.5 * dt);
+  cam.heading += wrapAngle(foot.heading - cam.heading) * Math.min(1, dt * 4);
+  const yaw = cam.heading + cam.yaw, y = groundHeight(foot.x, foot.z), pitch = clamp(cam.pitch, 0.1, 1);
+  _ft.set(foot.x, y + 1.5, foot.z);
+  _fc.set(foot.x - Math.sin(yaw) * 5.2 * Math.cos(pitch), y + 1.5 + 5.2 * Math.sin(pitch), foot.z - Math.cos(yaw) * 5.2 * Math.cos(pitch));
+  _fc.y = Math.max(_fc.y, groundHeight(_fc.x, _fc.z) + 0.8);
+  if (cam.snap) { cam.pos.copy(_fc); cam.snap = false; } else cam.pos.lerp(_fc, 1 - Math.exp(-dt * 8));
+  camera.position.copy(cam.pos); camera.lookAt(_ft);
+}
 function update(dt) {
   const inp = readInput(), px = car.x, pz = car.z;
   lastInput = inp;
+  // The GET OUT button shows once you've stopped (and landed); GET IN shows when you're back beside the vehicle
+  exitBtn.hidden = foot.on ? Math.hypot(foot.x - car.x, foot.z - car.z) > SPECS[car.type].length / 2 + 3.5 : !(Math.hypot(car.vx, car.vz) < 1.5 && (car.grounded !== false || !SPECS[car.type].air) && car.crashT <= 0 && inp.throttle < 0.1 && race.state !== 'racing' && race.state !== 'countdown');
+  if (foot.on) { footUpdate(dt, inp); lastInput = { steer: 0, throttle: 0, brake: 0, hand: false }; simTime += dt; emergencyUpdate(dt); return; }
   const q = trackQuery(car.x, car.z);
   car.onTrail = q.d < TW + 0.5;
   car.inMud = mudSpots.some(m => Math.hypot(car.x - m.x, car.z - m.z) < m.r - 1.5);
@@ -5284,7 +5452,7 @@ function frame(now) {
   updatePuffs(dt);
   updateAudio(dt, lastInput);
   waterTex.offset.y -= dt * 0.08;
-  updateCamera(dt);
+  if (foot.on) footCamera(dt); else updateCamera(dt);
   renderer.render(scene, camera);
 
   if (toastTimer > 0 && (toastTimer -= dt) <= 0) toastEl.classList.remove('show');
